@@ -1134,13 +1134,6 @@ def buscar_distribuicao_squad() -> pd.DataFrame:
 # =============================================================================
 @st.cache_data(ttl=120, show_spinner=False)
 def listar_reunioes_11() -> pd.DataFrame:
-    """
-    Busca todas as reuniões 1:1 com:
-    - Colaborador (colaborador_ponto da tabela colaboradores)
-    - Gestor (nome da tabela usuarios)
-    - Squads (descricao da tabela squads agregadas por vírgula via colab_squad)
-    - data_reuniao, Info_Senior, Realizada da tabela colab_reuniao11
-    """
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return pd.DataFrame()
@@ -1148,35 +1141,39 @@ def listar_reunioes_11() -> pd.DataFrame:
         conn = psycopg2.connect(db_url, connect_timeout=10)
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
-                SELECT 
+                SELECT
                     r.id,
                     r.id_colab,
                     c.colaborador_ponto AS colaborador,
                     u.nome AS gestor,
                     COALESCE(
-                        STRING_AGG(DISTINCT s.descricao, ', ' ORDER BY s.descricao), 
+                        STRING_AGG(DISTINCT s.descricao, ', ' ORDER BY s.descricao),
                         '-'
                     ) AS squads,
                     r.data_reuniao,
                     COALESCE(r."Info_Senior", false) AS "Info_Senior",
                     COALESCE(r."Realizada", false) AS "Realizada",
                     r."Observacao" AS observacao,
-                    r.created_at
+                    r.created_at,
+                    c.data_inicio,
+                    c.promocao
                 FROM colab_reuniao11 r
                 INNER JOIN colaboradores c ON r.id_colab = c.id
                 LEFT JOIN usuarios u ON c.gestor = u.id
                 LEFT JOIN colab_squad cs ON c.id = cs.id_colab
                 LEFT JOIN squads s ON cs.id_squad = s.id
-                GROUP BY 
-                    r.id, 
-                    r.id_colab, 
-                    c.colaborador_ponto, 
-                    u.nome, 
-                    r.data_reuniao, 
-                    r."Info_Senior", 
-                    r."Realizada", 
-                    r."Observacao", 
-                    r.created_at
+                GROUP BY
+                    r.id,
+                    r.id_colab,
+                    c.colaborador_ponto,
+                    u.nome,
+                    r.data_reuniao,
+                    r."Info_Senior",
+                    r."Realizada",
+                    r."Observacao",
+                    r.created_at,
+                    c.data_inicio,
+                    c.promocao
                 ORDER BY r.data_reuniao DESC, c.colaborador_ponto ASC
             """)
             rows = cur.fetchall()
@@ -1185,7 +1182,6 @@ def listar_reunioes_11() -> pd.DataFrame:
     except Exception as e:
         logger.error(f"Erro ao listar reuniões 1:1: {e}")
         return pd.DataFrame()
-
 
 def criar_reuniao_11(id_colab: int, data_reuniao, info_senior: bool = False, realizada: bool = False, observacao: str = "") -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
@@ -2838,6 +2834,37 @@ def _render_colab_squads():
                     if sucesso: st.success(f"✅ {msg}"); st.session_state.mostrar_form_colab_squad = False; st.rerun()
                     else: st.error(f"❌ {msg}")
 
+def calcular_indicadores_reunioes(df_reunioes: pd.DataFrame) -> Dict[str, int]:
+    """
+    Calcula indicadores de reuniões próximas:
+    - Vence em até 15 dias
+    - Vence em até 45 dias
+    - Vence em até 90 dias
+    """
+    if df_reunioes.empty:
+        return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
+    
+    hoje = pd.Timestamp.now().normalize()
+    
+    # Calcular próximo ciclo para cada reunião
+    df_reunioes = df_reunioes.copy()
+    df_reunioes['proximo_ciclo'] = pd.to_datetime(df_reunioes['data_reuniao'], errors='coerce') + pd.DateOffset(months=6)
+    
+    # Calcular dias até o vencimento
+    df_reunioes['dias_ate_vencimento'] = (df_reunioes['proximo_ciclo'] - hoje).dt.days
+    
+    # Filtrar apenas reuniões futuras ou próximas (não atrasadas)
+    df_futuras = df_reunioes[df_reunioes['dias_ate_vencimento'] >= 0]
+    
+    # Contar colaboradores únicos por faixa de dias
+    indicadores = {
+        '15_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 15]['id_colab'].nunique(),
+        '45_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 45]['id_colab'].nunique(),
+        '90_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 90]['id_colab'].nunique()
+    }
+    
+    return indicadores
+
 def _render_reunioes_11(df_colaboradores_filtrados=None):
     if 'reuniao_editando' not in st.session_state: st.session_state.reuniao_editando = None
     if 'mostrar_form_reuniao' not in st.session_state: st.session_state.mostrar_form_reuniao = False
@@ -2891,74 +2918,199 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
 
         df_reunioes['status_ciclo'] = df_reunioes.apply(calcular_status, axis=1)
 
-        # Filtros de cabeçalho
-        st.markdown("### 🔍 Filtros de Reuniões")
-        col_f1, col_f2, col_f3, col_f4 = st.columns(4)
-        with col_f1:
-            gestores_unicos = sorted([g for g in df_reunioes['gestor'].dropna().unique() if str(g).strip()])
-            filtro_gestor = st.multiselect("Filtrar por Gestor", options=gestores_unicos, default=[], placeholder="Todos os gestores", key="filt_r11_gestor")
-        with col_f2:
-            status_realizada = st.selectbox("Status de Realização", options=["Todas", "Apenas Realizadas", "Apenas Pendentes"], index=0, key="filt_r11_realizada")
-        with col_f3:
-            filtro_status_ciclo = st.selectbox("Status", options=["Todos", "Apenas Atrasadas", "Apenas Em dia"], index=0, key="filt_r11_ciclo")
-        with col_f4:
-            status_senior = st.selectbox("Info Senior", options=["Todas", "Apenas Marcadas (True)", "Apenas Não Marcadas (False)"], index=0, key="filt_r11_senior")
-
-        df_grid = df_reunioes.copy()
-        if filtro_gestor:
-            df_grid = df_grid[df_grid['gestor'].isin(filtro_gestor)]
-        if status_realizada == "Apenas Realizadas":
-            df_grid = df_grid[df_grid['Realizada'] == True]
-        elif status_realizada == "Apenas Pendentes":
-            df_grid = df_grid[df_grid['Realizada'] == False]
-
-        if filtro_status_ciclo == "Apenas Atrasadas":
-            df_grid = df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]
-        elif filtro_status_ciclo == "Apenas Em dia":
-            df_grid = df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]
-
-        if status_senior == "Apenas Marcadas (True)":
-            df_grid = df_grid[df_grid['Info_Senior'] == True]
-        elif status_senior == "Apenas Não Marcadas (False)":
-            df_grid = df_grid[df_grid['Info_Senior'] == False]
-
-        # Métricas de resumo
-        c_m1, c_m2, c_m3, c_m4 = st.columns(4)
-        c_m1.metric("Total de Reuniões", len(df_grid))
-        c_m2.metric("✅ Realizadas", len(df_grid[df_grid['Realizada'] == True]))
-        c_m3.metric("🔴 Atrasadas", len(df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]))
-        c_m4.metric("🟢 Em dia", len(df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]))
-        st.markdown("---")
-
-        # Exibição do Grid (SEM a coluna ID)
-        st.dataframe(
-            df_grid[['colaborador', 'gestor', 'squads', 'data_reuniao', 'proximo_ciclo', 'status_ciclo', 'Info_Senior', 'Realizada', 'observacao']],
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "colaborador": st.column_config.TextColumn("Colaborador", width="large"),
-                "gestor": st.column_config.TextColumn("Gestor", width="medium"),
-                "squads": st.column_config.TextColumn("Squads", width="large", help="Squads vinculados separados por vírgula"),
-                "data_reuniao": st.column_config.DateColumn("Data da Reunião", format="DD/MM/YYYY"),
-                "proximo_ciclo": st.column_config.DateColumn("Próximo Ciclo", format="DD/MM/YYYY", help="Data sugerida 6 meses após a reunião"),
-                "status_ciclo": st.column_config.TextColumn("Status", width="small", help="Atrasada se hoje > próximo ciclo ou se hoje > data da reunião e não realizada"),
-                "Info_Senior": st.column_config.CheckboxColumn("Senior"),
-                "Realizada": st.column_config.CheckboxColumn("Realizada"),
-                "observacao": st.column_config.TextColumn(
-                    "Observação",
-                    width="large",
-                    help="Clique duas vezes ou expanda a linha para ver o texto completo"
-)
-            }
+    # =========================================================================
+    # 🆕 INDICADORES DE PRÓXIMAS REUNIÕES (15, 45, 90 DIAS)
+    # =========================================================================
+    def calcular_indicadores_reunioes(df_reunioes_calc: pd.DataFrame) -> Dict[str, int]:
+        """Calcula indicadores de reuniões próximas."""
+        if df_reunioes_calc.empty:
+            return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
+        
+        hoje_calc = pd.Timestamp.now().normalize()
+        df_temp = df_reunioes_calc.copy()
+        df_temp['proximo_ciclo_calc'] = pd.to_datetime(df_temp['data_reuniao'], errors='coerce') + pd.DateOffset(months=6)
+        df_temp['dias_ate_vencimento'] = (df_temp['proximo_ciclo_calc'] - hoje_calc).dt.days
+        
+        # Apenas reuniões futuras ou próximas (não atrasadas)
+        df_futuras = df_temp[df_temp['dias_ate_vencimento'] >= 0]
+        
+        return {
+            '15_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 15]['id_colab'].nunique(),
+            '45_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 45]['id_colab'].nunique(),
+            '90_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 90]['id_colab'].nunique()
+        }
+    
+    indicadores_reunioes = calcular_indicadores_reunioes(df_reunioes)
+    
+    st.markdown("### ⏰ Próximas Reuniões Programadas")
+    st.info("Colaboradores com próxima reunião 1:1 agendada (baseado em ciclo de 6 meses)")
+    
+    col_ind1, col_ind2, col_ind3 = st.columns(3)
+    with col_ind1:
+        st.metric(
+            label="🔔 Vence em até 15 dias",
+            value=f"{indicadores_reunioes['15_dias']} colaborador(es)",
+            help="Colaboradores cuja próxima reunião 1:1 vence nos próximos 15 dias"
         )
+    with col_ind2:
+        st.metric(
+            label="📅 Vence em até 45 dias",
+            value=f"{indicadores_reunioes['45_dias']} colaborador(es)",
+            help="Colaboradores cuja próxima reunião 1:1 vence nos próximos 45 dias"
+        )
+    with col_ind3:
+        st.metric(
+            label="📆 Vence em até 90 dias",
+            value=f"{indicadores_reunioes['90_dias']} colaborador(es)",
+            help="Colaboradores cuja próxima reunião 1:1 vence nos próximos 90 dias"
+        )
+    
+    st.markdown("---")
+    
+    # =========================================================================
+    # 🔍 FILTROS DE CABEÇALHO (com novos filtros de faixa de dias)
+    # =========================================================================
+    st.markdown("### 🔍 Filtros de Reuniões")
+    col_f1, col_f2, col_f3, col_f4, col_f5 = st.columns(5)
+    
+    with col_f1:
+        gestores_unicos = sorted([g for g in df_reunioes['gestor'].dropna().unique() if str(g).strip()])
+        filtro_gestor = st.multiselect(
+            "Filtrar por Gestor", 
+            options=gestores_unicos, 
+            default=[], 
+            placeholder="Todos os gestores", 
+            key="filt_r11_gestor"
+        )
+    
+    with col_f2:
+        status_realizada = st.selectbox(
+            "Status de Realização", 
+            options=["Todas", "Apenas Realizadas", "Apenas Pendentes"], 
+            index=0, 
+            key="filt_r11_realizada"
+        )
+    
+    with col_f3:
+        filtro_status_ciclo = st.selectbox(
+            "Status Ciclo", 
+            options=["Todos", "Apenas Atrasadas", "Apenas Em dia"], 
+            index=0, 
+            key="filt_r11_ciclo"
+        )
+    
+    with col_f4:
+        status_senior = st.selectbox(
+            "Info Senior", 
+            options=["Todas", "Apenas Marcadas (True)", "Apenas Não Marcadas (False)"], 
+            index=0, 
+            key="filt_r11_senior"
+        )
+    
+    # 🆕 NOVO FILTRO: Faixa de dias para próximo ciclo
+    with col_f5:
+        filtro_faixa_dias = st.selectbox(
+            "⏰ Próximo Ciclo",
+            options=["Todas", "Até 15 dias", "Até 45 dias", "Até 90 dias", "Acima de 90 dias", "Atrasadas"],
+            index=0,
+            key="filt_r11_faixa_dias",
+            help="Filtra colaboradores pela proximidade do próximo ciclo de reunião"
+        )
+    
+    # =========================================================================
+    # APLICAÇÃO DOS FILTROS
+    # =========================================================================
+    df_grid = df_reunioes.copy()
+    
+    # Filtro por Gestor
+    if filtro_gestor:
+        df_grid = df_grid[df_grid['gestor'].isin(filtro_gestor)]
+    
+    # Filtro por Realização
+    if status_realizada == "Apenas Realizadas":
+        df_grid = df_grid[df_grid['Realizada'] == True]
+    elif status_realizada == "Apenas Pendentes":
+        df_grid = df_grid[df_grid['Realizada'] == False]
+    
+    # Filtro por Status Ciclo
+    if filtro_status_ciclo == "Apenas Atrasadas":
+        df_grid = df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]
+    elif filtro_status_ciclo == "Apenas Em dia":
+        df_grid = df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]
+    
+    # Filtro por Info Senior
+    if status_senior == "Apenas Marcadas (True)":
+        df_grid = df_grid[df_grid['Info_Senior'] == True]
+    elif status_senior == "Apenas Não Marcadas (False)":
+        df_grid = df_grid[df_grid['Info_Senior'] == False]
+    
+    # 🆕 Filtro por Faixa de Dias do Próximo Ciclo
+    if filtro_faixa_dias != "Todas":
+        hoje_filtro = pd.Timestamp.now().normalize()
+        df_grid = df_grid.copy()
+        df_grid['dias_restantes'] = (pd.to_datetime(df_grid['proximo_ciclo'], errors='coerce') - hoje_filtro).dt.days
+        
+        if filtro_faixa_dias == "Até 15 dias":
+            df_grid = df_grid[(df_grid['dias_restantes'] >= 0) & (df_grid['dias_restantes'] <= 15)]
+        elif filtro_faixa_dias == "Até 45 dias":
+            df_grid = df_grid[(df_grid['dias_restantes'] >= 0) & (df_grid['dias_restantes'] <= 45)]
+        elif filtro_faixa_dias == "Até 90 dias":
+            df_grid = df_grid[(df_grid['dias_restantes'] >= 0) & (df_grid['dias_restantes'] <= 90)]
+        elif filtro_faixa_dias == "Acima de 90 dias":
+            df_grid = df_grid[df_grid['dias_restantes'] > 90]
+        elif filtro_faixa_dias == "Atrasadas":
+            df_grid = df_grid[df_grid['dias_restantes'] < 0]
+        
+        # Remove coluna temporária
+        df_grid = df_grid.drop(columns=['dias_restantes'])
+    
+    # =========================================================================
+    # MÉTRICAS DE RESUMO
+    # =========================================================================
+    c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+    c_m1.metric("Total de Reuniões", len(df_grid))
+    c_m2.metric("✅ Realizadas", len(df_grid[df_grid['Realizada'] == True]))
+    c_m3.metric("🔴 Atrasadas", len(df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]))
+    c_m4.metric("🟢 Em dia", len(df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]))
+    st.markdown("---")        
+    # Métricas de resumo
+    c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+    c_m1.metric("Total de Reuniões", len(df_grid))
+    c_m2.metric("✅ Realizadas", len(df_grid[df_grid['Realizada'] == True]))
+    c_m3.metric("🔴 Atrasadas", len(df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]))
+    c_m4.metric("🟢 Em dia", len(df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]))
+    st.markdown("---")
 
-        st.markdown("---")
-        st.markdown("### Ações")
-        opcoes_reuniao = [
+    # Exibição do Grid
+    st.dataframe(
+        df_grid[['colaborador', 'gestor', 'squads', 'data_inicio', 'promocao', 'data_reuniao', 'proximo_ciclo', 'status_ciclo', 'Info_Senior', 'Realizada', 'observacao']],
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "colaborador": st.column_config.TextColumn("Colaborador", width="medium"),
+            "gestor": st.column_config.TextColumn("Gestor", width="small"),
+            "squads": st.column_config.TextColumn("Squads", width="small", help="Squads vinculados separados por vírgula"),
+            "data_inicio": st.column_config.DateColumn("Data Início", format="DD/MM/YYYY", width="small"),
+            "promocao": st.column_config.DateColumn("Promoção", format="DD/MM/YYYY", width="small"),
+            "data_reuniao": st.column_config.DateColumn("Data da Reunião", format="DD/MM/YYYY", width="small"),
+            "proximo_ciclo": st.column_config.DateColumn("Próximo Ciclo", format="DD/MM/YYYY", width="small", help="Data sugerida 6 meses após a reunião"),
+            "status_ciclo": st.column_config.TextColumn("Status", width="small", help="Atrasada se hoje > próximo ciclo ou se hoje > data da reunião e não realizada"),
+            "Info_Senior": st.column_config.CheckboxColumn("Senior", width="small"),
+            "Realizada": st.column_config.CheckboxColumn("Realizada", width="small"),
+            "observacao": st.column_config.TextColumn(
+                "Observação",
+                width="large",
+                help="Clique duas vezes ou expanda a linha para ver o texto completo"
+            )
+        }
+    )
+    st.markdown("---")
+    st.markdown("### Ações")
+    opcoes_reuniao = [
             f"{row['id']} - {row['colaborador']} (Data: {pd.to_datetime(row['data_reuniao']).strftime('%d/%m/%Y') if pd.notna(row['data_reuniao']) else '-'} | Status: {row['status_ciclo']})"
             for _, row in df_grid.iterrows()
         ]
-        if opcoes_reuniao:
+    if opcoes_reuniao:
             reuniao_selecionada = st.selectbox("Selecione uma reunião para editar ou excluir:", options=opcoes_reuniao, index=0)
             if reuniao_selecionada:
                 r_id = int(reuniao_selecionada.split(" - ")[0])
