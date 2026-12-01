@@ -2834,36 +2834,45 @@ def _render_colab_squads():
                     if sucesso: st.success(f"✅ {msg}"); st.session_state.mostrar_form_colab_squad = False; st.rerun()
                     else: st.error(f"❌ {msg}")
 
-def calcular_indicadores_reunioes(df_reunioes: pd.DataFrame) -> Dict[str, int]:
-    """
-    Calcula indicadores de reuniões próximas:
-    - Vence em até 15 dias
-    - Vence em até 45 dias
-    - Vence em até 90 dias
-    """
-    if df_reunioes.empty:
-        return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
-    
-    hoje = pd.Timestamp.now().normalize()
-    
-    # Calcular próximo ciclo para cada reunião
-    df_reunioes = df_reunioes.copy()
-    df_reunioes['proximo_ciclo'] = pd.to_datetime(df_reunioes['data_reuniao'], errors='coerce') + pd.DateOffset(months=6)
-    
-    # Calcular dias até o vencimento
-    df_reunioes['dias_ate_vencimento'] = (df_reunioes['proximo_ciclo'] - hoje).dt.days
-    
-    # Filtrar apenas reuniões futuras ou próximas (não atrasadas)
-    df_futuras = df_reunioes[df_reunioes['dias_ate_vencimento'] >= 0]
-    
-    # Contar colaboradores únicos por faixa de dias
-    indicadores = {
-        '15_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 15]['id_colab'].nunique(),
-        '45_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 45]['id_colab'].nunique(),
-        '90_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 90]['id_colab'].nunique()
-    }
-    
-    return indicadores
+    def calcular_indicadores_reunioes(df_reunioes_calc: pd.DataFrame, df_colabs_calc: pd.DataFrame) -> Dict[str, int]:
+        """
+        Calcula indicadores baseados em:
+        - data_inicio do colaborador + X dias > hoje
+        - E reunião Realizada = False
+        """
+        if df_reunioes_calc.empty or df_colabs_calc.empty:
+            return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
+
+        hoje_calc = pd.Timestamp.now().normalize()
+
+        # Filtrar apenas reuniões NÃO realizadas
+        df_pendentes = df_reunioes_calc[df_reunioes_calc['Realizada'] == False].copy()
+
+        if df_pendentes.empty:
+            return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
+
+        # Criar mapa de data_inicio por id_colab
+        df_colabs_temp = df_colabs_calc[['id', 'data_inicio']].copy()
+        df_colabs_temp['data_inicio'] = pd.to_datetime(df_colabs_temp['data_inicio'], errors='coerce')
+        mapa_data_inicio = df_colabs_temp.set_index('id')['data_inicio'].to_dict()
+
+        # Adicionar data_inicio às reuniões pendentes
+        df_pendentes = df_pendentes.copy()
+        df_pendentes['data_inicio_colab'] = df_pendentes['id_colab'].map(mapa_data_inicio)
+
+        # Remover linhas sem data_inicio válida
+        df_pendentes = df_pendentes[df_pendentes['data_inicio_colab'].notna()].copy()
+
+        # Calcular datas limite
+        df_pendentes['data_limite_15'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=15)
+        df_pendentes['data_limite_45'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=45)
+        df_pendentes['data_limite_90'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=90)
+
+        return {
+            '15_dias': df_pendentes[df_pendentes['data_limite_15'] > hoje_calc]['id_colab'].nunique(),
+            '45_dias': df_pendentes[df_pendentes['data_limite_45'] > hoje_calc]['id_colab'].nunique(),
+            '90_dias': df_pendentes[df_pendentes['data_limite_90'] > hoje_calc]['id_colab'].nunique()
+        }
 
 def _render_reunioes_11(df_colaboradores_filtrados=None):
     if 'reuniao_editando' not in st.session_state: st.session_state.reuniao_editando = None
@@ -2921,54 +2930,80 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
     # =========================================================================
     # 🆕 INDICADORES DE PRÓXIMAS REUNIÕES (15, 45, 90 DIAS)
     # =========================================================================
-    def calcular_indicadores_reunioes(df_reunioes_calc: pd.DataFrame) -> Dict[str, int]:
-        """Calcula indicadores de reuniões próximas."""
-        if df_reunioes_calc.empty:
+    def calcular_indicadores_reunioes(df_reunioes_calc: pd.DataFrame, df_colabs_calc: pd.DataFrame) -> Dict[str, int]:
+        """
+        Calcula indicadores baseados em:
+        - data_inicio do colaborador + X dias > hoje
+        - E reunião Realizada = False
+        """
+        if df_reunioes_calc.empty or df_colabs_calc.empty:
             return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
-        
+
         hoje_calc = pd.Timestamp.now().normalize()
-        df_temp = df_reunioes_calc.copy()
-        df_temp['proximo_ciclo_calc'] = pd.to_datetime(df_temp['data_reuniao'], errors='coerce') + pd.DateOffset(months=6)
-        df_temp['dias_ate_vencimento'] = (df_temp['proximo_ciclo_calc'] - hoje_calc).dt.days
-        
-        # Apenas reuniões futuras ou próximas (não atrasadas)
-        df_futuras = df_temp[df_temp['dias_ate_vencimento'] >= 0]
-        
+
+        # Filtrar apenas reuniões NÃO realizadas
+        df_pendentes = df_reunioes_calc[df_reunioes_calc['Realizada'] == False].copy()
+
+        if df_pendentes.empty:
+            return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
+
+        # Criar mapa de data_inicio por id_colab
+        df_colabs_temp = df_colabs_calc[['id', 'data_inicio']].copy()
+        df_colabs_temp['data_inicio'] = pd.to_datetime(df_colabs_temp['data_inicio'], errors='coerce')
+        mapa_data_inicio = df_colabs_temp.set_index('id')['data_inicio'].to_dict()
+
+        # Adicionar data_inicio às reuniões pendentes
+        df_pendentes = df_pendentes.copy()
+        df_pendentes['data_inicio_colab'] = df_pendentes['id_colab'].map(mapa_data_inicio)
+
+        # Remover linhas sem data_inicio válida
+        df_pendentes = df_pendentes[df_pendentes['data_inicio_colab'].notna()].copy()
+
+        # Calcular datas limite
+        df_pendentes['data_limite_15'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=15)
+        df_pendentes['data_limite_45'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=45)
+        df_pendentes['data_limite_90'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=90)
+
         return {
-            '15_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 15]['id_colab'].nunique(),
-            '45_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 45]['id_colab'].nunique(),
-            '90_dias': df_futuras[df_futuras['dias_ate_vencimento'] <= 90]['id_colab'].nunique()
+            '15_dias': df_pendentes[df_pendentes['data_limite_15'] > hoje_calc]['id_colab'].nunique(),
+            '45_dias': df_pendentes[df_pendentes['data_limite_45'] > hoje_calc]['id_colab'].nunique(),
+            '90_dias': df_pendentes[df_pendentes['data_limite_90'] > hoje_calc]['id_colab'].nunique()
         }
-    
-    indicadores_reunioes = calcular_indicadores_reunioes(df_reunioes)
-    
-    st.markdown("### ⏰ Próximas Reuniões Programadas")
-    st.info("Colaboradores com próxima reunião 1:1 agendada (baseado em ciclo de 6 meses)")
-    
+
+    # Preparar DataFrame de colaboradores para o cálculo
+    df_colabs_para_indicadores = df_colaboradores_filtrados.copy() if df_colaboradores_filtrados is not None and not df_colaboradores_filtrados.empty else pd.DataFrame()
+    if df_colabs_para_indicadores.empty:
+        df_colabs_para_indicadores = listar_colaboradores()
+
+    indicadores_reunioes = calcular_indicadores_reunioes(df_reunioes, df_colabs_para_indicadores)
+
+    st.markdown("### ⏰ Colaboradores com Reunião Pendente por Tempo de Casa")
+    st.info("Colaboradores com reunião 1:1 **não realizada** dentro do período de adaptação")
+
     col_ind1, col_ind2, col_ind3 = st.columns(3)
     with col_ind1:
         st.metric(
-            label="🔔 Vence em até 15 dias",
+            label="🔔 15 Dias",
             value=f"{indicadores_reunioes['15_dias']} colaborador(es)",
-            help="Colaboradores cuja próxima reunião 1:1 vence nos próximos 15 dias"
+            help="Colaboradores com data_inicio + 15 dias > hoje e reunião não realizada"
         )
     with col_ind2:
         st.metric(
-            label="📅 Vence em até 45 dias",
+            label="📅 45 Dias",
             value=f"{indicadores_reunioes['45_dias']} colaborador(es)",
-            help="Colaboradores cuja próxima reunião 1:1 vence nos próximos 45 dias"
+            help="Colaboradores com data_inicio + 45 dias > hoje e reunião não realizada"
         )
     with col_ind3:
         st.metric(
-            label="📆 Vence em até 90 dias",
+            label="📆 90 Dias",
             value=f"{indicadores_reunioes['90_dias']} colaborador(es)",
-            help="Colaboradores cuja próxima reunião 1:1 vence nos próximos 90 dias"
+            help="Colaboradores com data_inicio + 90 dias > hoje e reunião não realizada"
         )
-    
+
     st.markdown("---")
     
     # =========================================================================
-    # 🔍 FILTROS DE CABEÇALHO (com novos filtros de faixa de dias)
+    # 🔍 FILTROS DE CABEÇALHO (com lógica unificada: data_inicio + X dias)
     # =========================================================================
     st.markdown("### 🔍 Filtros de Reuniões")
     col_f1, col_f2, col_f3, col_f4, col_f5 = st.columns(5)
@@ -3007,14 +3042,14 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             key="filt_r11_senior"
         )
     
-    # 🆕 NOVO FILTRO: Faixa de dias para próximo ciclo
+    # 🆕 FILTRO UNIFICADO: Usa a mesma lógica dos indicadores (data_inicio + X dias)
     with col_f5:
         filtro_faixa_dias = st.selectbox(
-            "⏰ Próximo Ciclo",
-            options=["Todas", "Até 15 dias", "Até 45 dias", "Até 90 dias", "Acima de 90 dias", "Atrasadas"],
+            "⏰ Tempo de Casa",
+            options=["Todas", "Até 15 dias", "Até 45 dias", "Até 90 dias", "Acima de 90 dias"],
             index=0,
             key="filt_r11_faixa_dias",
-            help="Filtra colaboradores pela proximidade do próximo ciclo de reunião"
+            help="Filtra colaboradores pelo tempo de casa (data_inicio + X dias > hoje)"
         )
     
     # =========================================================================
@@ -3044,25 +3079,30 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
     elif status_senior == "Apenas Não Marcadas (False)":
         df_grid = df_grid[df_grid['Info_Senior'] == False]
     
-    # 🆕 Filtro por Faixa de Dias do Próximo Ciclo
+    # 🆕 FILTRO POR TEMPO DE CASA (data_inicio + X dias > hoje)
     if filtro_faixa_dias != "Todas":
         hoje_filtro = pd.Timestamp.now().normalize()
         df_grid = df_grid.copy()
-        df_grid['dias_restantes'] = (pd.to_datetime(df_grid['proximo_ciclo'], errors='coerce') - hoje_filtro).dt.days
         
+        # Converter data_inicio para datetime
+        df_grid['data_inicio_dt'] = pd.to_datetime(df_grid['data_inicio'], errors='coerce')
+        
+        # Calcular data_limite = data_inicio + X dias
         if filtro_faixa_dias == "Até 15 dias":
-            df_grid = df_grid[(df_grid['dias_restantes'] >= 0) & (df_grid['dias_restantes'] <= 15)]
+            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=15)
+            df_grid = df_grid[df_grid['data_limite'] > hoje_filtro]
         elif filtro_faixa_dias == "Até 45 dias":
-            df_grid = df_grid[(df_grid['dias_restantes'] >= 0) & (df_grid['dias_restantes'] <= 45)]
+            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=45)
+            df_grid = df_grid[df_grid['data_limite'] > hoje_filtro]
         elif filtro_faixa_dias == "Até 90 dias":
-            df_grid = df_grid[(df_grid['dias_restantes'] >= 0) & (df_grid['dias_restantes'] <= 90)]
+            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=90)
+            df_grid = df_grid[df_grid['data_limite'] > hoje_filtro]
         elif filtro_faixa_dias == "Acima de 90 dias":
-            df_grid = df_grid[df_grid['dias_restantes'] > 90]
-        elif filtro_faixa_dias == "Atrasadas":
-            df_grid = df_grid[df_grid['dias_restantes'] < 0]
+            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=90)
+            df_grid = df_grid[df_grid['data_limite'] <= hoje_filtro]
         
-        # Remove coluna temporária
-        df_grid = df_grid.drop(columns=['dias_restantes'])
+        # Remover coluna temporária
+        df_grid = df_grid.drop(columns=['data_inicio_dt', 'data_limite'], errors='ignore')
     
     # =========================================================================
     # MÉTRICAS DE RESUMO
