@@ -1330,6 +1330,7 @@ def listar_reunioes_11() -> pd.DataFrame:
                         '-'
                     ) AS squads,
                     r.data_reuniao,
+                    r.tipo,
                     COALESCE(r.info_senior, false) AS info_senior,
                     COALESCE(r.realizada, false) AS realizada,
                     r.observacao,
@@ -1347,6 +1348,7 @@ def listar_reunioes_11() -> pd.DataFrame:
                     c.colaborador_ponto,
                     u.nome,
                     r.data_reuniao,
+                    r.tipo,
                     r.info_senior,
                     r.realizada,
                     r.observacao,
@@ -1362,7 +1364,7 @@ def listar_reunioes_11() -> pd.DataFrame:
         logger.error(f"Erro ao listar reuniões 1:1: {e}")
         return pd.DataFrame()
 
-def criar_reuniao_11(id_colab: int, data_reuniao, info_senior: bool = False, realizada: bool = False, observacao: str = "") -> Tuple[bool, str]:
+def criar_reuniao_11(id_colab: int, data_reuniao, tipo: str = "Normal", info_senior: bool = False, realizada: bool = False, observacao: str = "") -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return False, "Banco de dados não configurado."
@@ -1371,11 +1373,12 @@ def criar_reuniao_11(id_colab: int, data_reuniao, info_senior: bool = False, rea
         conn = psycopg2.connect(db_url, connect_timeout=10)
         with conn.cursor() as cur:
             cur.execute("""
-                INSERT INTO colab_reuniao11 (id_colab, data_reuniao, info_senior, realizada, observacao)
-                VALUES (%s, %s, %s, %s, %s)
+                INSERT INTO colab_reuniao11 (id_colab, data_reuniao, tipo, info_senior, realizada, observacao)
+                VALUES (%s, %s, %s, %s, %s, %s)
             """, (
                 int(id_colab),
                 data_reuniao,
+                tipo,
                 bool(info_senior),
                 bool(realizada),
                 observacao.strip() if observacao else None
@@ -1390,7 +1393,7 @@ def criar_reuniao_11(id_colab: int, data_reuniao, info_senior: bool = False, rea
             conn.close()
         return False, f"Erro ao criar reunião 1:1: {str(e)}"
 
-def atualizar_reuniao_11(reuniao_id: int, id_colab: int, data_reuniao, info_senior: bool, realizada: bool, observacao: str = "") -> Tuple[bool, str]:
+def atualizar_reuniao_11(reuniao_id: int, id_colab: int, data_reuniao, tipo: str, info_senior: bool, realizada: bool, observacao: str = "") -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return False, "Banco de dados não configurado."
@@ -1400,11 +1403,12 @@ def atualizar_reuniao_11(reuniao_id: int, id_colab: int, data_reuniao, info_seni
         with conn.cursor() as cur:
             cur.execute("""
                 UPDATE colab_reuniao11
-                SET id_colab = %s, data_reuniao = %s, info_senior = %s, realizada = %s, observacao = %s
+                SET id_colab = %s, data_reuniao = %s, tipo = %s, info_senior = %s, realizada = %s, observacao = %s
                 WHERE id = %s
             """, (
                 int(id_colab),
                 data_reuniao,
+                tipo,
                 bool(info_senior),
                 bool(realizada),
                 observacao.strip() if observacao else None,
@@ -3408,22 +3412,31 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
         st.session_state.mostrar_form_reuniao = False
     if 'mostrar_confirmacao_exclusao_reuniao' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_reuniao = None
+    
+    TIPOS_REUNIAO = ["Normal", "45 Dias", "90 Dias"]
+    
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
         if st.button("➕ Nova Reunião 1:1", width="stretch", type="primary", key="btn_nova_reuniao_11"):
             st.session_state.reuniao_editando = None
             st.session_state.mostrar_form_reuniao = True
             st.rerun()
+    
     df_reunioes = listar_reunioes_11()
+    
+    # Filtro cascata conforme gestores selecionados na sidebar
     if df_colaboradores_filtrados is not None and not df_colaboradores_filtrados.empty and not df_reunioes.empty:
         colabs_permitidos_ids = set(df_colaboradores_filtrados['id'].tolist())
         df_reunioes = df_reunioes[df_reunioes['id_colab'].isin(colabs_permitidos_ids)].copy()
+    
     if df_reunioes.empty:
         st.warning("⚠️ Nenhuma reunião 1:1 encontrada. Clique em **➕ Nova Reunião 1:1** para cadastrar.")
         return
+    
     dt_reuniao_series = pd.to_datetime(df_reunioes['data_reuniao'], errors='coerce')
     df_reunioes['proximo_ciclo'] = dt_reuniao_series + pd.DateOffset(months=6)
     hoje = pd.Timestamp.now().normalize()
+    
     def calcular_status(row):
         dt_reuniao = pd.to_datetime(row.get('data_reuniao'), errors='coerce')
         dt_prox = pd.to_datetime(row.get('proximo_ciclo'), errors='coerce')
@@ -3437,123 +3450,212 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
         if cond_ciclo_vencido or cond_nao_realizada_passada:
             return "🔴 Atrasada"
         return "🟢 Em dia"
+    
     df_reunioes['status_ciclo'] = df_reunioes.apply(calcular_status, axis=1)
-    # INDICADORES
+    
+    # =========================================================================
+    # 🆕 INDICADORES (nova lógica)
+    # =========================================================================
     def calcular_indicadores_reunioes(df_reunioes_calc: pd.DataFrame, df_colabs_calc: pd.DataFrame) -> Dict[str, int]:
-        if df_reunioes_calc.empty or df_colabs_calc.empty:
-            return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
-        hoje_calc = pd.Timestamp.now().normalize()
-        df_pendentes = df_reunioes_calc[df_reunioes_calc['realizada'] == False].copy()
-        if df_pendentes.empty:
-            return {'15_dias': 0, '45_dias': 0, '90_dias': 0}
-        df_colabs_temp = df_colabs_calc[['id', 'data_inicio']].copy()
-        df_colabs_temp['data_inicio'] = pd.to_datetime(df_colabs_temp['data_inicio'], errors='coerce')
-        mapa_data_inicio = df_colabs_temp.set_index('id')['data_inicio'].to_dict()
-        df_pendentes = df_pendentes.copy()
-        df_pendentes['data_inicio_colab'] = df_pendentes['id_colab'].map(mapa_data_inicio)
-        df_pendentes = df_pendentes[df_pendentes['data_inicio_colab'].notna()].copy()
-        df_pendentes['data_limite_15'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=15)
-        df_pendentes['data_limite_45'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=45)
-        df_pendentes['data_limite_90'] = df_pendentes['data_inicio_colab'] + pd.Timedelta(days=90)
-        return {
-            '15_dias': df_pendentes[df_pendentes['data_limite_15'] > hoje_calc]['id_colab'].nunique(),
-            '45_dias': df_pendentes[df_pendentes['data_limite_45'] > hoje_calc]['id_colab'].nunique(),
-            '90_dias': df_pendentes[df_pendentes['data_limite_90'] > hoje_calc]['id_colab'].nunique()
-        }
+        """
+        - 15 Dias: colaboradores com data_inicio + 15 dias > hoje E realizada=False
+        - 45 Dias: COUNT de registros com tipo='45 Dias' E realizada=False
+        - 90 Dias: COUNT de registros com tipo='90 Dias' E realizada=False
+        """
+        indicadores = {'15_dias': 0, '45_dias': 0, '90_dias': 0}
+        
+        if df_reunioes_calc.empty:
+            return indicadores
+        
+        # 15 Dias: baseado em data_inicio + 15 dias
+        if df_colabs_calc is not None and not df_colabs_calc.empty:
+            hoje_calc = pd.Timestamp.now().normalize()
+            df_pendentes_15 = df_reunioes_calc[df_reunioes_calc['realizada'] == False].copy()
+            if not df_pendentes_15.empty:
+                df_colabs_temp = df_colabs_calc[['id', 'data_inicio']].copy()
+                df_colabs_temp['data_inicio'] = pd.to_datetime(df_colabs_temp['data_inicio'], errors='coerce')
+                mapa_data_inicio = df_colabs_temp.set_index('id')['data_inicio'].to_dict()
+                df_pendentes_15 = df_pendentes_15.copy()
+                df_pendentes_15['data_inicio_colab'] = df_pendentes_15['id_colab'].map(mapa_data_inicio)
+                df_pendentes_15 = df_pendentes_15[df_pendentes_15['data_inicio_colab'].notna()].copy()
+                df_pendentes_15['data_limite_15'] = df_pendentes_15['data_inicio_colab'] + pd.Timedelta(days=15)
+                indicadores['15_dias'] = df_pendentes_15[df_pendentes_15['data_limite_15'] > hoje_calc]['id_colab'].nunique()
+        
+        # 45 Dias: COUNT de registros com tipo='45 Dias' E realizada=False
+        df_45 = df_reunioes_calc[
+            (df_reunioes_calc['tipo'] == '45 Dias') & 
+            (df_reunioes_calc['realizada'] == False)
+        ]
+        indicadores['45_dias'] = len(df_45)
+        
+        # 90 Dias: COUNT de registros com tipo='90 Dias' E realizada=False
+        df_90 = df_reunioes_calc[
+            (df_reunioes_calc['tipo'] == '90 Dias') & 
+            (df_reunioes_calc['realizada'] == False)
+        ]
+        indicadores['90_dias'] = len(df_90)
+        
+        return indicadores
+    
     df_colabs_para_indicadores = df_colaboradores_filtrados.copy() if df_colaboradores_filtrados is not None and not df_colaboradores_filtrados.empty else pd.DataFrame()
     if df_colabs_para_indicadores.empty:
         df_colabs_para_indicadores = listar_colaboradores()
+    
     indicadores_reunioes = calcular_indicadores_reunioes(df_reunioes, df_colabs_para_indicadores)
-    st.markdown("### ⏰ Colaboradores com Reunião Pendente por Tempo de Casa")
-    st.info("Colaboradores com reunião 1:1 **não realizada** dentro do período de adaptação")
+    
+    st.markdown("### ⏰ Indicadores de Reuniões")
     col_ind1, col_ind2, col_ind3 = st.columns(3)
     with col_ind1:
         st.metric(
-            label="🔔 15 Dias",
+            label="🔔 15 Dias (Adaptação)",
             value=f"{indicadores_reunioes['15_dias']} colaborador(es)",
             help="Colaboradores com data_inicio + 15 dias > hoje e reunião não realizada"
         )
     with col_ind2:
         st.metric(
             label="📅 45 Dias",
-            value=f"{indicadores_reunioes['45_dias']} colaborador(es)",
-            help="Colaboradores com data_inicio + 45 dias > hoje e reunião não realizada"
+            value=f"{indicadores_reunioes['45_dias']} registro(s)",
+            help="Registros com tipo='45 Dias' e realizada=False"
         )
     with col_ind3:
         st.metric(
             label="📆 90 Dias",
-            value=f"{indicadores_reunioes['90_dias']} colaborador(es)",
-            help="Colaboradores com data_inicio + 90 dias > hoje e reunião não realizada"
+            value=f"{indicadores_reunioes['90_dias']} registro(s)",
+            help="Registros com tipo='90 Dias' e realizada=False"
         )
     st.markdown("---")
-    # FILTROS
+    
+    # =========================================================================
+    # 🔍 FILTROS
+    # =========================================================================
     st.markdown("### 🔍 Filtros de Reuniões")
-    col_f1, col_f2, col_f3, col_f4, col_f5 = st.columns(5)
+    col_f1, col_f2, col_f3, col_f4, col_f5, col_f6 = st.columns(6)
+    
     with col_f1:
         gestores_unicos = sorted([g for g in df_reunioes['gestor'].dropna().unique() if str(g).strip()])
-        filtro_gestor = st.multiselect("Filtrar por Gestor", options=gestores_unicos, default=[], placeholder="Todos os gestores", key="filt_r11_gestor")
-    with col_f2:
-        status_realizada = st.selectbox("Status de Realização", options=["Todas", "Apenas Realizadas", "Apenas Pendentes"], index=0, key="filt_r11_realizada")
-    with col_f3:
-        filtro_status_ciclo = st.selectbox("Status Ciclo", options=["Todos", "Apenas Atrasadas", "Apenas Em dia"], index=0, key="filt_r11_ciclo")
-    with col_f4:
-        status_senior = st.selectbox("Info Senior", options=["Todas", "Apenas Marcadas (True)", "Apenas Não Marcadas (False)"], index=0, key="filt_r11_senior")
-    with col_f5:
-        filtro_faixa_dias = st.selectbox(
-            "⏰ Tempo de Casa (Adaptação)",
-            options=["Todas", "Até 15 dias", "Até 45 dias", "Até 90 dias", "Acima de 90 dias"],
-            index=0,
-            key="filt_r11_faixa_dias",
-            help="Filtra colaboradores pelo tempo de casa (data_inicio + X dias > hoje)"
+        filtro_gestor = st.multiselect(
+            "Filtrar por Gestor", 
+            options=gestores_unicos, 
+            default=[], 
+            placeholder="Todos os gestores", 
+            key="filt_r11_gestor"
         )
+    
+    with col_f2:
+        status_realizada = st.selectbox(
+            "Status Realização", 
+            options=["Todas", "Apenas Realizadas", "Apenas Pendentes"], 
+            index=0, 
+            key="filt_r11_realizada"
+        )
+    
+    with col_f3:
+        filtro_status_ciclo = st.selectbox(
+            "Status Ciclo", 
+            options=["Todos", "Apenas Atrasadas", "Apenas Em dia"], 
+            index=0, 
+            key="filt_r11_ciclo"
+        )
+    
+    with col_f4:
+        filtro_status_senior = st.selectbox(
+            "Info Senior", 
+            options=["Todas", "Apenas Marcadas (True)", "Apenas Não Marcadas (False)"], 
+            index=0, 
+            key="filt_r11_senior"
+        )    
+    
+    with col_f5:
+        filtro_tipo = st.selectbox(
+            "Tipo de Reunião",
+            options=["Todas"] + TIPOS_REUNIAO,
+            index=0,
+            key="filt_r11_tipo",
+            help="Filtra pelo tipo da reunião"
+        )
+    
+    with col_f6:
+        filtro_atraso = st.selectbox(
+            "Atrasos > 15 dias",
+            options=["Todos", "Atrasadas > 15 dias", "Apenas no prazo"],
+            index=0,
+            key="filt_r11_atraso",
+            help="Filtra reuniões com atraso superior a 15 dias"
+        )
+
+    # =========================================================================
+    # APLICAÇÃO DOS FILTROS
+    # =========================================================================
     df_grid = df_reunioes.copy()
+    
     if filtro_gestor:
         df_grid = df_grid[df_grid['gestor'].isin(filtro_gestor)]
+    
     if status_realizada == "Apenas Realizadas":
         df_grid = df_grid[df_grid['realizada'] == True]
     elif status_realizada == "Apenas Pendentes":
         df_grid = df_grid[df_grid['realizada'] == False]
+    
     if filtro_status_ciclo == "Apenas Atrasadas":
         df_grid = df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]
     elif filtro_status_ciclo == "Apenas Em dia":
         df_grid = df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]
-    if status_senior == "Apenas Marcadas (True)":
+    
+    if filtro_status_senior == "Apenas Marcadas (True)":
         df_grid = df_grid[df_grid['info_senior'] == True]
-    elif status_senior == "Apenas Não Marcadas (False)":
+    elif filtro_status_senior == "Apenas Não Marcadas (False)":
         df_grid = df_grid[df_grid['info_senior'] == False]
-    if filtro_faixa_dias != "Todas":
+    
+    # 🆕 Filtro por Tipo
+    if filtro_tipo != "Todas":
+        df_grid = df_grid[df_grid['tipo'] == filtro_tipo]
+    
+    # 🆕 Filtro Atrasos > 15 dias
+    if filtro_atraso == "Atrasadas > 15 dias":
         hoje_filtro = pd.Timestamp.now().normalize()
         df_grid = df_grid.copy()
-        df_grid['data_inicio_dt'] = pd.to_datetime(df_grid['data_inicio'], errors='coerce')
-        if filtro_faixa_dias == "Até 15 dias":
-            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=15)
-            df_grid = df_grid[df_grid['data_limite'] > hoje_filtro]
-        elif filtro_faixa_dias == "Até 45 dias":
-            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=45)
-            df_grid = df_grid[df_grid['data_limite'] > hoje_filtro]
-        elif filtro_faixa_dias == "Até 90 dias":
-            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=90)
-            df_grid = df_grid[df_grid['data_limite'] > hoje_filtro]
-        elif filtro_faixa_dias == "Acima de 90 dias":
-            df_grid['data_limite'] = df_grid['data_inicio_dt'] + pd.Timedelta(days=90)
-            df_grid = df_grid[df_grid['data_limite'] <= hoje_filtro]
-        df_grid = df_grid.drop(columns=['data_inicio_dt', 'data_limite'], errors='ignore')
-    # MÉTRICAS
+        df_grid['data_reuniao_dt'] = pd.to_datetime(df_grid['data_reuniao'], errors='coerce')
+        df_grid['dias_atraso'] = (hoje_filtro - df_grid['data_reuniao_dt']).dt.days
+        # Atrasadas > 15 dias: data_reuniao + 15 dias < hoje E não realizada
+        df_grid = df_grid[
+            (df_grid['dias_atraso'] > 15) & 
+            (df_grid['realizada'] == False)
+        ]
+        df_grid = df_grid.drop(columns=['data_reuniao_dt', 'dias_atraso'], errors='ignore')
+    elif filtro_atraso == "Apenas no prazo":
+        hoje_filtro = pd.Timestamp.now().normalize()
+        df_grid = df_grid.copy()
+        df_grid['data_reuniao_dt'] = pd.to_datetime(df_grid['data_reuniao'], errors='coerce')
+        df_grid['dias_atraso'] = (hoje_filtro - df_grid['data_reuniao_dt']).dt.days
+        # No prazo: realizada=True OU dias_atraso <= 15
+        df_grid = df_grid[
+            (df_grid['realizada'] == True) | 
+            (df_grid['dias_atraso'] <= 15)
+        ]
+        df_grid = df_grid.drop(columns=['data_reuniao_dt', 'dias_atraso'], errors='ignore')
+    
+    # =========================================================================
+    # MÉTRICAS DE RESUMO
+    # =========================================================================
     c_m1, c_m2, c_m3, c_m4 = st.columns(4)
     c_m1.metric("Total de Reuniões", len(df_grid))
     c_m2.metric("✅ Realizadas", len(df_grid[df_grid['realizada'] == True]))
     c_m3.metric("🔴 Atrasadas", len(df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]))
     c_m4.metric("🟢 Em dia", len(df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]))
     st.markdown("---")
-    # GRID
+    
+    # =========================================================================
+    # GRID (com coluna TIPO)
+    # =========================================================================
     st.dataframe(
-        df_grid[['colaborador', 'gestor', 'squads', 'data_inicio', 'promocao', 'data_reuniao', 'proximo_ciclo', 'status_ciclo', 'info_senior', 'realizada', 'observacao']],
+        df_grid[['colaborador', 'gestor', 'squads', 'tipo', 'data_inicio', 'promocao', 'data_reuniao', 'proximo_ciclo', 'status_ciclo', 'info_senior', 'realizada', 'observacao']],
         width="stretch",
         hide_index=True,
         column_config={
             "colaborador": st.column_config.TextColumn("Colaborador", width="medium"),
             "gestor": st.column_config.TextColumn("Gestor", width="small"),
             "squads": st.column_config.TextColumn("Squads", width="small", help="Squads vinculados separados por vírgula"),
+            "tipo": st.column_config.TextColumn("Tipo", width="small"),  # 🆕 NOVA COLUNA
             "data_inicio": st.column_config.DateColumn("Data Início", format="DD/MM/YYYY", width="small"),
             "promocao": st.column_config.DateColumn("Promoção", format="DD/MM/YYYY", width="small"),
             "data_reuniao": st.column_config.DateColumn("Data da Reunião", format="DD/MM/YYYY", width="small"),
@@ -3571,7 +3673,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
     st.markdown("---")
     st.markdown("### Ações")
     opcoes_reuniao = [
-        f"{row['id']} - {row['colaborador']} (Data: {pd.to_datetime(row['data_reuniao']).strftime('%d/%m/%Y') if pd.notna(row['data_reuniao']) else '-'} | Status: {row['status_ciclo']})"
+        f"{row['id']} - {row['colaborador']} (Tipo: {row.get('tipo', 'Normal')} | Data: {pd.to_datetime(row['data_reuniao']).strftime('%d/%m/%Y') if pd.notna(row['data_reuniao']) else '-'} | Status: {row['status_ciclo']})"
         for _, row in df_grid.iterrows()
     ]
     if opcoes_reuniao:
@@ -3589,6 +3691,8 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                 if st.button("🗑️ Excluir Reunião", width="stretch", type="secondary", key="btn_del_r11"):
                     st.session_state.mostrar_confirmacao_exclusao_reuniao = r_id
                     st.rerun()
+    
+    # Confirmação de exclusão
     if st.session_state.get('mostrar_confirmacao_exclusao_reuniao'):
         r_del_id = st.session_state.mostrar_confirmacao_exclusao_reuniao
         st.warning(f"⚠️ Deseja realmente excluir o registro de reunião ID #{r_del_id}?")
@@ -3606,6 +3710,10 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_del_r11"):
                 st.session_state.mostrar_confirmacao_exclusao_reuniao = None
                 st.rerun()
+    
+    # =========================================================================
+    # FORMULÁRIO DE CADASTRO / EDIÇÃO (com campo TIPO)
+    # =========================================================================
     if st.session_state.get('mostrar_form_reuniao'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Reunião 1:1" if st.session_state.reuniao_editando else "Nova Reunião 1:1"))
@@ -3620,10 +3728,13 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             colab_labels = list(colab_dict.values())
             id_atual = dados_form.get('id_colab')
             idx_selecionado = colab_ids.index(int(id_atual)) if id_atual and int(id_atual) in colab_ids else 0
-            col_form1, col_form2 = st.columns(2)
+            
+            col_form1, col_form2, col_form3 = st.columns(3)  # 🆕 3 colunas
+            
             with col_form1:
                 label_escolhido = st.selectbox("Colaborador *", options=colab_labels, index=idx_selecionado)
                 id_colab_escolhido = colab_ids[colab_labels.index(label_escolhido)]
+                
                 data_val = dados_form.get('data_reuniao')
                 if data_val and isinstance(data_val, str):
                     try:
@@ -3635,9 +3746,22 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                 elif not data_val:
                     data_val = datetime.now().date()
                 data_reuniao_input = st.date_input("Data da Reunião *", value=data_val, min_value=MIN_DATA, max_value=MAX_DATA, format="DD/MM/YYYY")
+            
             with col_form2:
+                # 🆕 COMBOBOX TIPO
+                tipo_atual = str(dados_form.get('tipo') or 'Normal').strip()
+                tipo_index = TIPOS_REUNIAO.index(tipo_atual) if tipo_atual in TIPOS_REUNIAO else 0
+                tipo_input = st.selectbox(
+                    "Tipo *",
+                    options=TIPOS_REUNIAO,
+                    index=tipo_index,
+                    help="Tipo da reunião: Normal, 45 Dias ou 90 Dias"
+                )
                 info_senior_input = st.checkbox("Info Senior (Senior)", value=bool(dados_form.get('info_senior', False)))
+            
+            with col_form3:
                 realizada_input = st.checkbox("Realizada", value=bool(dados_form.get('realizada', False)))
+            
             obs_input = st.text_area("Observação", value=str(dados_form.get('observacao') or ''), max_chars=520, placeholder="Notas e alinhamentos da reunião 1:1...")
             st.markdown("---")
             col_save, col_canc = st.columns(2)
@@ -3660,6 +3784,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                             st.session_state.reuniao_editando['id'],
                             id_colab_escolhido,
                             data_reuniao_input,
+                            tipo_input,  # 🆕
                             info_senior_input,
                             realizada_input,
                             obs_input
@@ -3668,6 +3793,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                         sucesso, msg = criar_reuniao_11(
                             id_colab_escolhido,
                             data_reuniao_input,
+                            tipo_input,  # 🆕
                             info_senior_input,
                             realizada_input,
                             obs_input
