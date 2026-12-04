@@ -1707,19 +1707,30 @@ def render_coordenadorias_tab():
         st.session_state.mostrar_form_coord = False
     if 'mostrar_confirmacao_exclusao_coord' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_coord = None
+
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
         if st.button("➕ Nova Coordenadoria", width="stretch", type="primary", key="btn_nova_coord"):
             st.session_state.coord_editando = None
             st.session_state.mostrar_form_coord = True
             st.rerun()
+
     df_coords = listar_coordenadorias()
+
     if df_coords.empty:
         st.warning("⚠️ Nenhuma coordenadoria cadastrada. Clique em **➕ Nova Coordenadoria** para começar.")
     else:
         st.markdown(f"**Total de coordenadorias cadastradas:** {len(df_coords)}")
-        st.dataframe(df_coords[['id', 'descricao', 'ativo']], width="stretch", hide_index=True,
-            column_config={"id": st.column_config.NumberColumn("ID", width="small"), "descricao": st.column_config.TextColumn("Descrição", width="large"), "ativo": st.column_config.CheckboxColumn("Ativo")})
+        st.dataframe(
+            df_coords[['id', 'descricao', 'ativo']],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "id": st.column_config.NumberColumn("ID", width="small"),
+                "descricao": st.column_config.TextColumn("Descrição", width="large"),
+                "ativo": st.column_config.CheckboxColumn("Ativo")
+            }
+        )
         st.markdown("---")
         st.markdown("### Ações")
         options = [f"{row['id']} - {row['descricao']} ({'Ativo' if row['ativo'] else 'Inativo'})" for _, row in df_coords.iterrows()]
@@ -1728,7 +1739,8 @@ def render_coordenadorias_tab():
             if coord_selecionada:
                 coord_id = int(coord_selecionada.split(" - ")[0])
                 coord_dados = df_coords[df_coords['id'] == coord_id].iloc[0].to_dict()
-                col_edit, col_del = st.columns(2)
+                # 🆕 AGORA COM 3 COLUNAS (incluindo Contatos)
+                col_edit, col_del, col_contatos = st.columns(3)
                 with col_edit:
                     if st.button("✏️ Editar Coordenadoria", width="stretch", key="btn_edit_coord"):
                         st.session_state.coord_editando = coord_dados
@@ -1738,6 +1750,14 @@ def render_coordenadorias_tab():
                     if st.button("🗑️ Excluir Coordenadoria", width="stretch", type="secondary", key="btn_del_coord"):
                         st.session_state.mostrar_confirmacao_exclusao_coord = coord_id
                         st.rerun()
+                # 🆕 NOVO BOTÃO DE CONTATOS
+                with col_contatos:
+                    if st.button("📞 Contatos", width="stretch", type="secondary", key="btn_contatos_coord"):
+                        st.session_state.contatos_coord_id = coord_id
+                        st.session_state.contatos_coord_nome = coord_dados.get('descricao', '')
+                        st.rerun()
+
+    # Confirmação de exclusão
     if st.session_state.get('mostrar_confirmacao_exclusao_coord'):
         coord_id = st.session_state.mostrar_confirmacao_exclusao_coord
         coord_row = df_coords[df_coords['id'] == coord_id]
@@ -1758,6 +1778,8 @@ def render_coordenadorias_tab():
                 if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_coord"):
                     st.session_state.mostrar_confirmacao_exclusao_coord = None
                     st.rerun()
+
+    # Formulário de edição/criação
     if st.session_state.get('mostrar_form_coord'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Coordenadoria" if st.session_state.coord_editando else "Nova Coordenadoria"))
@@ -1790,6 +1812,15 @@ def render_coordenadorias_tab():
                         st.rerun()
                     else:
                         st.error(f"❌ {msg}")
+
+    # 🆕 VERIFICAÇÃO DO MODAL DE CONTATOS (no final da função)
+    if st.session_state.get('contatos_coord_id'):
+        mostrar_contatos_coordenadoria(
+            st.session_state.contatos_coord_id,
+            st.session_state.contatos_coord_nome
+        )
+        st.session_state.contatos_coord_id = None
+        st.session_state.contatos_coord_nome = None
 
 # =============================================================================
 # COORDENADORIA_SQUAD
@@ -2082,6 +2113,166 @@ def deletar_projeto(projeto_id: int) -> Tuple[bool, str]:
             conn.rollback()
             conn.close()
         return False, f"Erro ao deletar: {str(e)}"
+# =============================================================================
+# PRODUCT OWNER (CRUD)
+# =============================================================================
+@st.cache_data(ttl=120, show_spinner=False)
+def listar_product_owners() -> pd.DataFrame:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return pd.DataFrame()
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, nome, email, telefone FROM productowner ORDER BY nome")
+            rows = cur.fetchall()
+        conn.close()
+        return pd.DataFrame(rows)
+    except Exception as e:
+        logger.error(f"Erro ao listar product owners: {e}")
+        return pd.DataFrame()
+
+def criar_product_owner(nome: str, email: str, telefone: str) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM productowner WHERE email = %s", (email.strip(),))
+            if cur.fetchone():
+                conn.close()
+                return False, "Já existe um Product Owner com este e-mail."
+            cur.execute(
+                "INSERT INTO productowner (nome, email, telefone) VALUES (%s, %s, %s)",
+                (nome.strip(), email.strip(), telefone.strip())
+            )
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Product Owner cadastrado com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao cadastrar: {str(e)}"
+
+def atualizar_product_owner(po_id: int, nome: str, email: str, telefone: str) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM productowner WHERE email = %s AND id != %s",
+                (email.strip(), po_id)
+            )
+            if cur.fetchone():
+                conn.close()
+                return False, "Já existe outro Product Owner com este e-mail."
+            cur.execute(
+                "UPDATE productowner SET nome = %s, email = %s, telefone = %s WHERE id = %s",
+                (nome.strip(), email.strip(), telefone.strip(), po_id)
+            )
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Product Owner atualizado com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao atualizar: {str(e)}"
+
+def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM productowner WHERE id = %s", (po_id,))
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Product Owner removido com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao deletar: {str(e)}"
+
+@st.cache_data(ttl=60, show_spinner=False)
+def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
+    """
+    Busca os Product Owners e seus projetos associados a uma coordenadoria.
+    Fluxo: coordenadoria → coordenadoria_po → productowner → po_projetos → devops_projects
+    """
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return pd.DataFrame()
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT DISTINCT
+                    co.descricao AS coordenadoria,
+                    po.nome AS contato,
+                    po.email AS email_contato,
+                    po.telefone AS telefone_contato,
+                    p.name AS projeto
+                FROM coordenadorias co
+                INNER JOIN coordenadoria_po copo ON co.id = copo.id_coordenadoria
+                INNER JOIN productowner po ON copo.id_po = po.id
+                LEFT JOIN po_projetos pop ON po.id = pop.id_po
+                LEFT JOIN devops_projects p ON pop.id_projeto = p.id
+                WHERE co.id = %s
+                ORDER BY po.nome, p.name
+            """, (coord_id,))
+            rows = cur.fetchall()
+        conn.close()
+        return pd.DataFrame(rows)
+    except Exception as e:
+        logger.error(f"Erro ao buscar contatos da coordenadoria: {e}")
+        return pd.DataFrame()
+
+@st.dialog("📞 Contatos da Coordenadoria", width="large")
+def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
+    st.markdown(f"### 🏛️ {coord_nome}")
+    st.caption("Product Owners e projetos associados a esta coordenadoria")
+    st.markdown("---")
+    
+    df_contatos = buscar_contatos_coordenadoria(coord_id)
+    
+    if df_contatos.empty:
+        st.info("📭 Nenhum contato (Product Owner) encontrado para esta coordenadoria.")
+        st.markdown("---")
+        if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos"):
+            st.rerun()
+        return
+    
+    st.success(f"📊 **{len(df_contatos)}** contato(s) encontrado(s)")
+    st.markdown("---")
+    
+    st.dataframe(
+        df_contatos[['coordenadoria', 'contato', 'email_contato', 'telefone_contato', 'projeto']],
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "coordenadoria": st.column_config.TextColumn("Coordenadoria", width="medium"),
+            "contato": st.column_config.TextColumn("Nome do Contato (PO)", width="medium"),
+            "email_contato": st.column_config.TextColumn("E-mail", width="large"),
+            "telefone_contato": st.column_config.TextColumn("Telefone", width="small"),
+            "projeto": st.column_config.TextColumn("Projeto", width="large")
+        }
+    )
+    st.markdown("---")
+    if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos_modal"):
+        st.rerun()
 
 # =============================================================================
 # HELPERS
@@ -2683,8 +2874,8 @@ def render_estruturacao_tab():
         st.error("🚫 Acesso negado. Apenas Administradores e Gestores podem acessar esta funcionalidade.")
         st.stop()
     st.subheader("🏗️ Estruturação")
-    sub_tab_projetos, sub_tab_squads, sub_tab_coords, sub_tab_cs = st.tabs([
-        "🏢 Projetos", "👥 Squads", "🏛️ Coordenadorias", "🔗 Coordenadorias x Squads"
+    sub_tab_projetos, sub_tab_squads, sub_tab_coords, sub_tab_cs, sub_tab_po = st.tabs([
+        "🏢 Projetos", "👥 Squads", "🏛️ Coordenadorias", "🔗 Coordenadorias x Squads", "👤 Product Owner"
     ])
     with sub_tab_projetos:
         render_projetos_tab()
@@ -2694,6 +2885,8 @@ def render_estruturacao_tab():
         render_coordenadorias_tab()
     with sub_tab_cs:
         render_coordenadoria_squad_tab()
+    with sub_tab_po:
+        render_product_owner_tab()
 
 def render_projetos_tab():
     if 'projeto_editando' not in st.session_state:
@@ -2786,6 +2979,123 @@ def render_projetos_tab():
                         st.success(f"✅ {msg}")
                         st.session_state.projeto_editando = None
                         st.session_state.mostrar_form_projeto = False
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+
+def render_product_owner_tab():
+    if 'po_editando' not in st.session_state:
+        st.session_state.po_editando = None
+    if 'mostrar_form_po' not in st.session_state:
+        st.session_state.mostrar_form_po = False
+    if 'mostrar_confirmacao_exclusao_po' not in st.session_state:
+        st.session_state.mostrar_confirmacao_exclusao_po = None
+    
+    col_btn1, col_btn2 = st.columns([3, 1])
+    with col_btn2:
+        if st.button("➕ Novo Product Owner", width="stretch", type="primary", key="btn_novo_po"):
+            st.session_state.po_editando = None
+            st.session_state.mostrar_form_po = True
+            st.rerun()
+    
+    df_po = listar_product_owners()
+    
+    if df_po.empty:
+        st.warning("⚠️ Nenhum Product Owner cadastrado. Clique em **➕ Novo Product Owner** para começar.")
+    else:
+        st.markdown(f"**Total de Product Owners cadastrados:** {len(df_po)}")
+        st.dataframe(
+            df_po[['id', 'nome', 'email', 'telefone']],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "id": st.column_config.NumberColumn("ID", width="small"),
+                "nome": st.column_config.TextColumn("Nome", width="large"),
+                "email": st.column_config.TextColumn("E-mail", width="large"),
+                "telefone": st.column_config.TextColumn("telefone", width="small")
+            }
+        )
+        st.markdown("---")
+        st.markdown("### Ações")
+        options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_po.iterrows()]
+        if options:
+            po_selecionado = st.selectbox(
+                "Selecione um Product Owner para editar ou excluir:",
+                options=options,
+                index=0
+            )
+            if po_selecionado:
+                po_id = int(po_selecionado.split(" - ")[0])
+                po_dados = df_po[df_po['id'] == po_id].iloc[0].to_dict()
+                col_edit, col_del = st.columns(2)
+                with col_edit:
+                    if st.button("✏️ Editar Product Owner", width="stretch", key="btn_edit_po"):
+                        st.session_state.po_editando = po_dados
+                        st.session_state.mostrar_form_po = True
+                        st.rerun()
+                with col_del:
+                    if st.button("🗑️ Excluir Product Owner", width="stretch", type="secondary", key="btn_del_po"):
+                        st.session_state.mostrar_confirmacao_exclusao_po = po_id
+                        st.rerun()
+    
+    # Confirmação de exclusão
+    if st.session_state.get('mostrar_confirmacao_exclusao_po'):
+        po_id = st.session_state.mostrar_confirmacao_exclusao_po
+        po_row = df_po[df_po['id'] == po_id]
+        if not po_row.empty:
+            po_nome = po_row.iloc[0]['nome']
+            st.warning(f"⚠️ Você está prestes a excluir o Product Owner: **{po_nome}**")
+            col_sim, col_nao = st.columns(2)
+            with col_sim:
+                if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_po"):
+                    sucesso, msg = deletar_product_owner(po_id)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.mostrar_confirmacao_exclusao_po = None
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+            with col_nao:
+                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_po"):
+                    st.session_state.mostrar_confirmacao_exclusao_po = None
+                    st.rerun()
+    
+    # Formulário
+    if st.session_state.get('mostrar_form_po'):
+        st.markdown("---")
+        st.subheader("📝 " + ("Editar Product Owner" if st.session_state.po_editando else "Novo Product Owner"))
+        po = st.session_state.po_editando or {}
+        with st.form("form_product_owner"):
+            nome = st.text_input("Nome *", value=po.get('nome', ''), placeholder="Nome completo do Product Owner")
+            email = st.text_input("E-mail *", value=po.get('email', ''), placeholder="email@spassu.com.br")
+            telefone = st.text_input("telefone", value=po.get('telefone', ''), placeholder="Ex: 1234")
+            st.markdown("---")
+            col_submit, col_cancel = st.columns(2)
+            with col_submit:
+                submitted = st.form_submit_button("💾 Salvar", width="stretch", type="primary", key="btn_salvar_po")
+            with col_cancel:
+                cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancelar_po")
+            if cancelled:
+                st.session_state.po_editando = None
+                st.session_state.mostrar_form_po = False
+                st.rerun()
+            if submitted:
+                if not nome.strip():
+                    st.error("⚠️ Nome é obrigatório")
+                elif not email.strip():
+                    st.error("⚠️ E-mail é obrigatório")
+                else:
+                    if st.session_state.po_editando:
+                        sucesso, msg = atualizar_product_owner(
+                            st.session_state.po_editando['id'],
+                            nome, email, telefone
+                        )
+                    else:
+                        sucesso, msg = criar_product_owner(nome, email, telefone)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.po_editando = None
+                        st.session_state.mostrar_form_po = False
                         st.rerun()
                     else:
                         st.error(f"❌ {msg}")
