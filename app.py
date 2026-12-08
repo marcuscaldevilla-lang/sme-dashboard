@@ -478,17 +478,23 @@ def inserir_horasponto_lote(registros: List[Dict]) -> Tuple[int, int, List[str]]
         with conn.cursor() as cur:
             cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'horasponto' ORDER BY ordinal_position")
             colunas_existentes = [col[0] for col in cur.fetchall()]
+            
+            # ✅ Correção: verificar tanto minúsculo quanto maiúsculo
             tem_afastamento = 'afastamento' in colunas_existentes
-            tem_folga = 'Folga' in colunas_existentes
+            tem_folga = 'folga' in colunas_existentes or 'Folga' in colunas_existentes
+            
             cur.execute("SELECT COALESCE(MAX(id), 0) FROM horasponto")
             start_id = cur.fetchone()[0] + 1
+            
             colunas_insert = ["id", "ano_base", "mes_base", "id_colaborador", "colaborador_ponto", "horas_ponto"]
             if tem_afastamento:
                 colunas_insert.append("afastamento")
             if tem_folga:
-                colunas_insert.append('"Folga"')
+                colunas_insert.append("folga" if 'folga' in colunas_existentes else "Folga")
+            
             colunas_str = ", ".join(colunas_insert)
             query = f"INSERT INTO horasponto ({colunas_str}) VALUES %s"
+            
             dados_insert = []
             for i, r in enumerate(registros):
                 valores = [start_id + i, r['ano'], r['mes'], r['id_colaborador'], r['colaborador_ponto'], r['horas_ponto']]
@@ -497,6 +503,7 @@ def inserir_horasponto_lote(registros: List[Dict]) -> Tuple[int, int, List[str]]
                 if tem_folga:
                     valores.append(r.get('folga', 0.0))
                 dados_insert.append(tuple(valores))
+            
             execute_values(cur, query, dados_insert)
             conn.commit()
         conn.close()
