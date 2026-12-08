@@ -476,12 +476,15 @@ def inserir_horasponto_lote(registros: List[Dict]) -> Tuple[int, int, List[str]]
     try:
         conn = psycopg2.connect(db_url, connect_timeout=15)
         with conn.cursor() as cur:
-            cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'horasponto' ORDER BY ordinal_position")
-            colunas_existentes = [col[0] for col in cur.fetchall()]
+            cur.execute("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'horasponto' ORDER BY ordinal_position")
+            colunas_info = {row[0]: row[1] for row in cur.fetchall()}
             
-            # ✅ Correção: verificar tanto minúsculo quanto maiúsculo
-            tem_afastamento = 'afastamento' in colunas_existentes
-            tem_folga = 'folga' in colunas_existentes or 'Folga' in colunas_existentes
+            # ✅ Detecta colunas existentes
+            tem_afastamento = 'afastamento' in colunas_info
+            tem_folga = 'Folga' in colunas_info  # ⚠️ F MAIÚSCULO conforme banco
+            
+            # ✅ Detecta o tipo da coluna Folga
+            tipo_folga = colunas_info.get('Folga', 'integer')
             
             cur.execute("SELECT COALESCE(MAX(id), 0) FROM horasponto")
             start_id = cur.fetchone()[0] + 1
@@ -490,7 +493,7 @@ def inserir_horasponto_lote(registros: List[Dict]) -> Tuple[int, int, List[str]]
             if tem_afastamento:
                 colunas_insert.append("afastamento")
             if tem_folga:
-                colunas_insert.append("folga" if 'folga' in colunas_existentes else "Folga")
+                colunas_insert.append('"Folga"')
             
             colunas_str = ", ".join(colunas_insert)
             query = f"INSERT INTO horasponto ({colunas_str}) VALUES %s"
@@ -499,9 +502,13 @@ def inserir_horasponto_lote(registros: List[Dict]) -> Tuple[int, int, List[str]]
             for i, r in enumerate(registros):
                 valores = [start_id + i, r['ano'], r['mes'], r['id_colaborador'], r['colaborador_ponto'], r['horas_ponto']]
                 if tem_afastamento:
-                    valores.append(r.get('afastamento', 0.0))
+                    valores.append(float(r.get('afastamento', 0.0)))
                 if tem_folga:
-                    valores.append(r.get('folga', 0.0))
+                    # ✅ Converte para integer se a coluna for integer
+                    if tipo_folga == 'integer':
+                        valores.append(int(float(r.get('folga', 0))))
+                    else:
+                        valores.append(float(r.get('folga', 0.0)))
                 dados_insert.append(tuple(valores))
             
             execute_values(cur, query, dados_insert)
