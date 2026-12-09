@@ -223,7 +223,7 @@ def sync_projects_from_azure(pat: str) -> List[str]:
                 cur.execute("SELECT id FROM devops_projects WHERE name = %s", (name,))
                 if not cur.fetchone():
                     cur.execute("INSERT INTO devops_projects (name, is_active) VALUES (%s, TRUE)", (name,))
-        conn.commit()
+            conn.commit()
         conn.close()
         st.cache_data.clear()
         return project_names
@@ -478,39 +478,29 @@ def inserir_horasponto_lote(registros: List[Dict]) -> Tuple[int, int, List[str]]
         with conn.cursor() as cur:
             cur.execute("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'horasponto' ORDER BY ordinal_position")
             colunas_info = {row[0]: row[1] for row in cur.fetchall()}
-            
-            # ✅ Detecta colunas existentes
             tem_afastamento = 'afastamento' in colunas_info
-            tem_folga = 'Folga' in colunas_info  # ⚠️ F MAIÚSCULO conforme banco
-            
-            # ✅ Detecta o tipo da coluna Folga
+            tem_folga = 'Folga' in colunas_info
             tipo_folga = colunas_info.get('Folga', 'integer')
-            
             cur.execute("SELECT COALESCE(MAX(id), 0) FROM horasponto")
             start_id = cur.fetchone()[0] + 1
-            
             colunas_insert = ["id", "ano_base", "mes_base", "id_colaborador", "colaborador_ponto", "horas_ponto"]
             if tem_afastamento:
                 colunas_insert.append("afastamento")
             if tem_folga:
                 colunas_insert.append('"Folga"')
-            
             colunas_str = ", ".join(colunas_insert)
             query = f"INSERT INTO horasponto ({colunas_str}) VALUES %s"
-            
             dados_insert = []
             for i, r in enumerate(registros):
                 valores = [start_id + i, r['ano'], r['mes'], r['id_colaborador'], r['colaborador_ponto'], r['horas_ponto']]
                 if tem_afastamento:
                     valores.append(float(r.get('afastamento', 0.0)))
                 if tem_folga:
-                    # ✅ Converte para integer se a coluna for integer
                     if tipo_folga == 'integer':
                         valores.append(int(float(r.get('folga', 0))))
                     else:
                         valores.append(float(r.get('folga', 0.0)))
                 dados_insert.append(tuple(valores))
-            
             execute_values(cur, query, dados_insert)
             conn.commit()
         conn.close()
@@ -1721,30 +1711,19 @@ def render_coordenadorias_tab():
         st.session_state.mostrar_form_coord = False
     if 'mostrar_confirmacao_exclusao_coord' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_coord = None
-
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
         if st.button("➕ Nova Coordenadoria", width="stretch", type="primary", key="btn_nova_coord"):
             st.session_state.coord_editando = None
             st.session_state.mostrar_form_coord = True
             st.rerun()
-
     df_coords = listar_coordenadorias()
-
     if df_coords.empty:
         st.warning("⚠️ Nenhuma coordenadoria cadastrada. Clique em **➕ Nova Coordenadoria** para começar.")
     else:
         st.markdown(f"**Total de coordenadorias cadastradas:** {len(df_coords)}")
-        st.dataframe(
-            df_coords[['id', 'descricao', 'ativo']],
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "id": st.column_config.NumberColumn("ID", width="small"),
-                "descricao": st.column_config.TextColumn("Descrição", width="large"),
-                "ativo": st.column_config.CheckboxColumn("Ativo")
-            }
-        )
+        st.dataframe(df_coords[['id', 'descricao', 'ativo']], width="stretch", hide_index=True,
+            column_config={"id": st.column_config.NumberColumn("ID", width="small"), "descricao": st.column_config.TextColumn("Descrição", width="large"), "ativo": st.column_config.CheckboxColumn("Ativo")})
         st.markdown("---")
         st.markdown("### Ações")
         options = [f"{row['id']} - {row['descricao']} ({'Ativo' if row['ativo'] else 'Inativo'})" for _, row in df_coords.iterrows()]
@@ -1753,7 +1732,6 @@ def render_coordenadorias_tab():
             if coord_selecionada:
                 coord_id = int(coord_selecionada.split(" - ")[0])
                 coord_dados = df_coords[df_coords['id'] == coord_id].iloc[0].to_dict()
-                # 🆕 AGORA COM 3 COLUNAS (incluindo Contatos)
                 col_edit, col_del, col_contatos = st.columns(3)
                 with col_edit:
                     if st.button("✏️ Editar Coordenadoria", width="stretch", key="btn_edit_coord"):
@@ -1764,14 +1742,11 @@ def render_coordenadorias_tab():
                     if st.button("🗑️ Excluir Coordenadoria", width="stretch", type="secondary", key="btn_del_coord"):
                         st.session_state.mostrar_confirmacao_exclusao_coord = coord_id
                         st.rerun()
-                # 🆕 NOVO BOTÃO DE CONTATOS
                 with col_contatos:
                     if st.button("📞 Contatos", width="stretch", type="secondary", key="btn_contatos_coord"):
                         st.session_state.contatos_coord_id = coord_id
                         st.session_state.contatos_coord_nome = coord_dados.get('descricao', '')
                         st.rerun()
-
-    # Confirmação de exclusão
     if st.session_state.get('mostrar_confirmacao_exclusao_coord'):
         coord_id = st.session_state.mostrar_confirmacao_exclusao_coord
         coord_row = df_coords[df_coords['id'] == coord_id]
@@ -1792,8 +1767,6 @@ def render_coordenadorias_tab():
                 if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_coord"):
                     st.session_state.mostrar_confirmacao_exclusao_coord = None
                     st.rerun()
-
-    # Formulário de edição/criação
     if st.session_state.get('mostrar_form_coord'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Coordenadoria" if st.session_state.coord_editando else "Nova Coordenadoria"))
@@ -1826,8 +1799,6 @@ def render_coordenadorias_tab():
                         st.rerun()
                     else:
                         st.error(f"❌ {msg}")
-
-    # 🆕 VERIFICAÇÃO DO MODAL DE CONTATOS (no final da função)
     if st.session_state.get('contatos_coord_id'):
         mostrar_contatos_coordenadoria(
             st.session_state.contatos_coord_id,
@@ -2127,6 +2098,327 @@ def deletar_projeto(projeto_id: int) -> Tuple[bool, str]:
             conn.rollback()
             conn.close()
         return False, f"Erro ao deletar: {str(e)}"
+
+def render_projetos_tab():
+    if 'projeto_editando' not in st.session_state:
+        st.session_state.projeto_editando = None
+    if 'mostrar_form_projeto' not in st.session_state:
+        st.session_state.mostrar_form_projeto = False
+    if 'mostrar_confirmacao_exclusao_projeto' not in st.session_state:
+        st.session_state.mostrar_confirmacao_exclusao_projeto = None
+    col_btn1, col_btn2 = st.columns([3, 1])
+    with col_btn2:
+        if st.button("➕ Novo Projeto", width="stretch", type="primary", key="btn_novo_projeto"):
+            st.session_state.projeto_editando = None
+            st.session_state.mostrar_form_projeto = True
+            st.rerun()
+    df_projetos = listar_projetos()
+    if df_projetos.empty:
+        st.warning("⚠️ Nenhum projeto cadastrado. Clique em **➕ Novo Projeto** para começar.")
+    else:
+        st.markdown(f"**Total de projetos cadastrados:** {len(df_projetos)}")
+        df_exibicao = df_projetos.copy()
+        for col in ['created_at', 'criado_em', 'updated_at', 'atualizado_em']:
+            if col in df_exibicao.columns:
+                df_exibicao[col] = df_exibicao[col].apply(lambda x: x.strftime("%d/%m/%Y %H:%M") if pd.notna(x) else "")
+        if 'is_active' in df_exibicao.columns:
+            df_exibicao['status'] = df_exibicao['is_active'].apply(lambda x: "✅ Ativo" if x else "❌ Inativo")
+        colunas_exibicao = [c for c in ['id', 'name', 'status', 'created_at', 'criado_em', 'updated_at', 'atualizado_em'] if c in df_exibicao.columns]
+        st.dataframe(df_exibicao[colunas_exibicao], width="stretch", hide_index=True,
+            column_config={"id": st.column_config.NumberColumn("ID", width="small"), "name": st.column_config.TextColumn("Nome do Projeto", width="large"), "status": st.column_config.TextColumn("Status")})
+        st.markdown("---")
+        st.markdown("### Ações")
+        options = [f"{row['id']} - {row['name']} ({'Ativo' if row.get('is_active') else 'Inativo'})" for _, row in df_projetos.iterrows()]
+        projeto_selecionado = st.selectbox("Selecione um projeto para editar ou excluir:", options=options, index=0)
+        if projeto_selecionado:
+            projeto_id = int(projeto_selecionado.split(" - ")[0])
+            projeto_dados = df_projetos[df_projetos['id'] == projeto_id].iloc[0].to_dict()
+            col_edit, col_del = st.columns(2)
+            with col_edit:
+                if st.button("✏️ Editar Projeto", width="stretch", key="btn_edit_projeto"):
+                    st.session_state.projeto_editando = projeto_dados
+                    st.session_state.mostrar_form_projeto = True
+                    st.rerun()
+            with col_del:
+                if st.button("🗑️ Excluir Projeto", width="stretch", type="secondary", key="btn_del_projeto"):
+                    st.session_state.mostrar_confirmacao_exclusao_projeto = projeto_id
+                    st.rerun()
+    if st.session_state.get('mostrar_confirmacao_exclusao_projeto'):
+        col_id = st.session_state.mostrar_confirmacao_exclusao_projeto
+        col_nome = df_projetos[df_projetos['id'] == col_id]['name'].values[0]
+        st.warning(f"⚠️ Você está prestes a excluir o projeto: **{col_nome}**")
+        col_sim, col_nao = st.columns(2)
+        with col_sim:
+            if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_projeto"):
+                sucesso, msg = deletar_projeto(col_id)
+                if sucesso:
+                    st.success(f"✅ {msg}")
+                    st.session_state.mostrar_confirmacao_exclusao_projeto = None
+                    st.rerun()
+                else:
+                    st.error(f"❌ {msg}")
+        with col_nao:
+            if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_projeto"):
+                st.session_state.mostrar_confirmacao_exclusao_projeto = None
+                st.rerun()
+    if st.session_state.get('mostrar_form_projeto'):
+        st.markdown("---")
+        st.subheader("📝 " + ("Editar Projeto" if st.session_state.projeto_editando else "Novo Projeto"))
+        projeto = st.session_state.projeto_editando or {}
+        with st.form("form_projeto"):
+            name = st.text_input("Nome do Projeto *", value=projeto.get('name', ''), placeholder="Ex: ASCOM - Comunicação")
+            is_active = st.checkbox("Projeto Ativo", value=projeto.get('is_active', True))
+            st.markdown("---")
+            col_submit, col_cancel = st.columns(2)
+            with col_submit:
+                submitted = st.form_submit_button("💾 Salvar", width="stretch", type="primary", key="btn_salvar_projeto")
+            with col_cancel:
+                cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancelar_projeto")
+            if cancelled:
+                st.session_state.projeto_editando = None
+                st.session_state.mostrar_form_projeto = False
+                st.rerun()
+            if submitted:
+                if not name.strip():
+                    st.error("⚠️ Nome do projeto é obrigatório")
+                else:
+                    if st.session_state.projeto_editando:
+                        sucesso, msg = atualizar_projeto(st.session_state.projeto_editando['id'], name, is_active)
+                    else:
+                        sucesso, msg = criar_projeto(name, is_active)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.projeto_editando = None
+                        st.session_state.mostrar_form_projeto = False
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+
+# =============================================================================
+# 🆕 PROJETOS_SISTEMAS (CRUD)
+# =============================================================================
+@st.cache_data(ttl=120, show_spinner=False)
+def listar_projetos_sistemas() -> pd.DataFrame:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return pd.DataFrame()
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT ps.id, ps.id_projeto, ps.nome, ps.is_active, ps.created_at,
+                       dp.name AS nome_projeto
+                FROM projetos_sistemas ps
+                LEFT JOIN devops_projects dp ON ps.id_projeto = dp.id
+                ORDER BY dp.name, ps.nome
+            """)
+            rows = cur.fetchall()
+        conn.close()
+        return pd.DataFrame(rows)
+    except Exception as e:
+        logger.error(f"Erro ao listar projetos_sistemas: {e}")
+        return pd.DataFrame()
+
+def criar_projeto_sistema(id_projeto: int, nome: str, is_active: bool = True) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM projetos_sistemas WHERE id_projeto = %s AND nome = %s", (int(id_projeto), nome.strip()))
+            if cur.fetchone():
+                conn.close()
+                return False, "Já existe um sistema com este nome para este projeto."
+            cur.execute(
+                "INSERT INTO projetos_sistemas (id_projeto, nome, is_active) VALUES (%s, %s, %s)",
+                (int(id_projeto), nome.strip(), is_active)
+            )
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Sistema cadastrado com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao cadastrar: {str(e)}"
+
+def atualizar_projeto_sistema(sistema_id: int, id_projeto: int, nome: str, is_active: bool) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM projetos_sistemas WHERE id_projeto = %s AND nome = %s AND id != %s", (int(id_projeto), nome.strip(), sistema_id))
+            if cur.fetchone():
+                conn.close()
+                return False, "Já existe outro sistema com este nome para este projeto."
+            cur.execute(
+                "UPDATE projetos_sistemas SET id_projeto = %s, nome = %s, is_active = %s WHERE id = %s",
+                (int(id_projeto), nome.strip(), is_active, sistema_id)
+            )
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Sistema atualizado com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao atualizar: {str(e)}"
+
+def deletar_projeto_sistema(sistema_id: int) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM projetos_sistemas WHERE id = %s", (sistema_id,))
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Sistema removido com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao deletar: {str(e)}"
+
+def render_projetos_sistemas_tab():
+    if 'sistema_editando' not in st.session_state:
+        st.session_state.sistema_editando = None
+    if 'mostrar_form_sistema' not in st.session_state:
+        st.session_state.mostrar_form_sistema = False
+    if 'mostrar_confirmacao_exclusao_sistema' not in st.session_state:
+        st.session_state.mostrar_confirmacao_exclusao_sistema = None
+    
+    col_btn1, col_btn2 = st.columns([3, 1])
+    with col_btn2:
+        if st.button("➕ Novo Sistema", width="stretch", type="primary", key="btn_novo_sistema"):
+            st.session_state.sistema_editando = None
+            st.session_state.mostrar_form_sistema = True
+            st.rerun()
+    
+    df_sistemas = listar_projetos_sistemas()
+    
+    if df_sistemas.empty:
+        st.warning("⚠️ Nenhum sistema cadastrado. Clique em **➕ Novo Sistema** para começar.")
+    else:
+        st.markdown(f"**Total de sistemas cadastrados:** {len(df_sistemas)}")
+        st.dataframe(
+            df_sistemas[['id', 'nome_projeto', 'nome', 'is_active', 'created_at']],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "id": st.column_config.NumberColumn("ID", width="small"),
+                "nome_projeto": st.column_config.TextColumn("Projeto", width="large"),
+                "nome": st.column_config.TextColumn("Sistema", width="large"),
+                "is_active": st.column_config.CheckboxColumn("Ativo"),
+                "created_at": st.column_config.DatetimeColumn("Criado em", format="DD/MM/YYYY HH:mm")
+            }
+        )
+        st.markdown("---")
+        st.markdown("### Ações")
+        options = [f"{row['id']} - {row['nome']} ({row.get('nome_projeto', 'N/A')})" for _, row in df_sistemas.iterrows()]
+        if options:
+            sistema_selecionado = st.selectbox("Selecione um sistema para editar ou excluir:", options=options, index=0)
+            if sistema_selecionado:
+                sistema_id = int(sistema_selecionado.split(" - ")[0])
+                sistema_dados = df_sistemas[df_sistemas['id'] == sistema_id].iloc[0].to_dict()
+                col_edit, col_del = st.columns(2)
+                with col_edit:
+                    if st.button("✏️ Editar Sistema", width="stretch", key="btn_edit_sistema"):
+                        st.session_state.sistema_editando = sistema_dados
+                        st.session_state.mostrar_form_sistema = True
+                        st.rerun()
+                with col_del:
+                    if st.button("🗑️ Excluir Sistema", width="stretch", type="secondary", key="btn_del_sistema"):
+                        st.session_state.mostrar_confirmacao_exclusao_sistema = sistema_id
+                        st.rerun()
+    
+    if st.session_state.get('mostrar_confirmacao_exclusao_sistema'):
+        sistema_id = st.session_state.mostrar_confirmacao_exclusao_sistema
+        sistema_row = df_sistemas[df_sistemas['id'] == sistema_id]
+        if not sistema_row.empty:
+            sistema_nome = f"{sistema_row.iloc[0]['nome']} ({sistema_row.iloc[0].get('nome_projeto', 'N/A')})"
+            st.warning(f"⚠️ Você está prestes a excluir o sistema: **{sistema_nome}**")
+            col_sim, col_nao = st.columns(2)
+            with col_sim:
+                if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_sistema"):
+                    sucesso, msg = deletar_projeto_sistema(sistema_id)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.mostrar_confirmacao_exclusao_sistema = None
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+            with col_nao:
+                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_sistema"):
+                    st.session_state.mostrar_confirmacao_exclusao_sistema = None
+                    st.rerun()
+    
+    if st.session_state.get('mostrar_form_sistema'):
+        st.markdown("---")
+        st.subheader("📝 " + ("Editar Sistema" if st.session_state.sistema_editando else "Novo Sistema"))
+        sistema = st.session_state.sistema_editando or {}
+        
+        projetos_options = listar_projetos_options()
+        if not projetos_options:
+            st.error("⚠️ Nenhum projeto ativo cadastrado. Cadastre um projeto primeiro.")
+            return
+        
+        with st.form("form_projeto_sistema"):
+            col1, col2 = st.columns(2)
+            with col1:
+                proj_options_dict = {p['id']: p['name'] for p in projetos_options}
+                proj_labels = list(proj_options_dict.values())
+                proj_ids = list(proj_options_dict.keys())
+                proj_atual = sistema.get('id_projeto')
+                proj_index = 0
+                if proj_atual and int(proj_atual) in proj_ids:
+                    proj_index = proj_ids.index(int(proj_atual))
+                proj_selecionado_label = st.selectbox("Projeto *", options=proj_labels, index=proj_index)
+                proj_selecionado_id = proj_ids[proj_labels.index(proj_selecionado_label)]
+            with col2:
+                nome = st.text_input("Nome do Sistema *", value=sistema.get('nome', ''), placeholder="Ex: SIGPAE, ASCOM, SGP")
+            is_active = st.checkbox("Sistema Ativo", value=sistema.get('is_active', True))
+            st.markdown("---")
+            col_submit, col_cancel = st.columns(2)
+            with col_submit:
+                submitted = st.form_submit_button("💾 Salvar", width="stretch", type="primary", key="btn_salvar_sistema")
+            with col_cancel:
+                cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancelar_sistema")
+            if cancelled:
+                st.session_state.sistema_editando = None
+                st.session_state.mostrar_form_sistema = False
+                st.rerun()
+            if submitted:
+                if not nome.strip():
+                    st.error("⚠️ Nome do sistema é obrigatório")
+                elif not proj_selecionado_id:
+                    st.error("⚠️ Projeto é obrigatório")
+                else:
+                    if st.session_state.sistema_editando:
+                        sucesso, msg = atualizar_projeto_sistema(
+                            st.session_state.sistema_editando['id'],
+                            proj_selecionado_id, nome, is_active
+                        )
+                    else:
+                        sucesso, msg = criar_projeto_sistema(proj_selecionado_id, nome, is_active)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.sistema_editando = None
+                        st.session_state.mostrar_form_sistema = False
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+
 # =============================================================================
 # PRODUCT OWNER (CRUD)
 # =============================================================================
@@ -2222,10 +2514,6 @@ def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
-    """
-    Busca os Product Owners e seus projetos associados a uma coordenadoria.
-    Fluxo: coordenadoria → coordenadoria_po → productowner → po_projetos → devops_projects
-    """
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return pd.DataFrame()
@@ -2240,10 +2528,14 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
                     po.telefone AS telefone_contato,
                     p.name AS projeto
                 FROM coordenadorias co
-                INNER JOIN coordenadoria_po copo ON co.id = copo.id_coordenadoria
-                INNER JOIN productowner po ON copo.id_po = po.id
-                LEFT JOIN po_projetos pop ON po.id = pop.id_po
-                LEFT JOIN devops_projects p ON pop.id_projeto = p.id
+                INNER JOIN coordenadoria_squad csq ON co.id = csq.id_coordenadoria
+                INNER JOIN squads s ON csq.id_squad = s.id
+                INNER JOIN colab_squad cs ON s.id = cs.id_squad
+                INNER JOIN colaboradores c ON cs.id_colab = c.id
+                INNER JOIN colab_projetos cp ON c.id = cp.id_colab
+                INNER JOIN devops_projects p ON cp.id_projeto = p.id
+                LEFT JOIN po_projetos pop ON p.id = pop.id_projeto
+                LEFT JOIN productowner po ON pop.id_po = po.id
                 WHERE co.id = %s
                 ORDER BY po.nome, p.name
             """, (coord_id,))
@@ -2257,21 +2549,17 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
 @st.dialog("📞 Contatos da Coordenadoria", width="large")
 def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
     st.markdown(f"### 🏛️ {coord_nome}")
-    st.caption("Product Owners e projetos associados a esta coordenadoria")
+    st.caption("Product Owners dos projetos atendidos por esta coordenadoria")
     st.markdown("---")
-    
     df_contatos = buscar_contatos_coordenadoria(coord_id)
-    
     if df_contatos.empty:
         st.info("📭 Nenhum contato (Product Owner) encontrado para esta coordenadoria.")
         st.markdown("---")
         if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos"):
             st.rerun()
         return
-    
     st.success(f"📊 **{len(df_contatos)}** contato(s) encontrado(s)")
     st.markdown("---")
-    
     st.dataframe(
         df_contatos[['coordenadoria', 'contato', 'email_contato', 'telefone_contato', 'projeto']],
         width="stretch",
@@ -2287,6 +2575,116 @@ def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
     st.markdown("---")
     if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos_modal"):
         st.rerun()
+
+def render_product_owner_tab():
+    if 'po_editando' not in st.session_state:
+        st.session_state.po_editando = None
+    if 'mostrar_form_po' not in st.session_state:
+        st.session_state.mostrar_form_po = False
+    if 'mostrar_confirmacao_exclusao_po' not in st.session_state:
+        st.session_state.mostrar_confirmacao_exclusao_po = None
+    col_btn1, col_btn2 = st.columns([3, 1])
+    with col_btn2:
+        if st.button("➕ Novo Product Owner", width="stretch", type="primary", key="btn_novo_po"):
+            st.session_state.po_editando = None
+            st.session_state.mostrar_form_po = True
+            st.rerun()
+    df_po = listar_product_owners()
+    if df_po.empty:
+        st.warning("⚠️ Nenhum Product Owner cadastrado. Clique em **➕ Novo Product Owner** para começar.")
+    else:
+        st.markdown(f"**Total de Product Owners cadastrados:** {len(df_po)}")
+        st.dataframe(
+            df_po[['id', 'nome', 'email', 'telefone']],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "id": st.column_config.NumberColumn("ID", width="small"),
+                "nome": st.column_config.TextColumn("Nome", width="large"),
+                "email": st.column_config.TextColumn("E-mail", width="large"),
+                "telefone": st.column_config.TextColumn("Telefone", width="small")
+            }
+        )
+        st.markdown("---")
+        st.markdown("### Ações")
+        options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_po.iterrows()]
+        if options:
+            po_selecionado = st.selectbox(
+                "Selecione um Product Owner para editar ou excluir:",
+                options=options,
+                index=0
+            )
+            if po_selecionado:
+                po_id = int(po_selecionado.split(" - ")[0])
+                po_dados = df_po[df_po['id'] == po_id].iloc[0].to_dict()
+                col_edit, col_del = st.columns(2)
+                with col_edit:
+                    if st.button("✏️ Editar Product Owner", width="stretch", key="btn_edit_po"):
+                        st.session_state.po_editando = po_dados
+                        st.session_state.mostrar_form_po = True
+                        st.rerun()
+                with col_del:
+                    if st.button("🗑️ Excluir Product Owner", width="stretch", type="secondary", key="btn_del_po"):
+                        st.session_state.mostrar_confirmacao_exclusao_po = po_id
+                        st.rerun()
+    if st.session_state.get('mostrar_confirmacao_exclusao_po'):
+        po_id = st.session_state.mostrar_confirmacao_exclusao_po
+        po_row = df_po[df_po['id'] == po_id]
+        if not po_row.empty:
+            po_nome = po_row.iloc[0]['nome']
+            st.warning(f"⚠️ Você está prestes a excluir o Product Owner: **{po_nome}**")
+            col_sim, col_nao = st.columns(2)
+            with col_sim:
+                if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_po"):
+                    sucesso, msg = deletar_product_owner(po_id)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.mostrar_confirmacao_exclusao_po = None
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+            with col_nao:
+                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_po"):
+                    st.session_state.mostrar_confirmacao_exclusao_po = None
+                    st.rerun()
+    if st.session_state.get('mostrar_form_po'):
+        st.markdown("---")
+        st.subheader("📝 " + ("Editar Product Owner" if st.session_state.po_editando else "Novo Product Owner"))
+        po = st.session_state.po_editando or {}
+        with st.form("form_product_owner"):
+            nome = st.text_input("Nome *", value=po.get('nome', ''), placeholder="Nome completo do Product Owner")
+            email = st.text_input("E-mail *", value=po.get('email', ''), placeholder="email@spassu.com.br")
+            telefone = st.text_input("Telefone", value=po.get('telefone', ''), placeholder="Ex: 1234")
+            st.markdown("---")
+            col_submit, col_cancel = st.columns(2)
+            with col_submit:
+                submitted = st.form_submit_button("💾 Salvar", width="stretch", type="primary", key="btn_salvar_po")
+            with col_cancel:
+                cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancelar_po")
+            if cancelled:
+                st.session_state.po_editando = None
+                st.session_state.mostrar_form_po = False
+                st.rerun()
+            if submitted:
+                if not nome.strip():
+                    st.error("⚠️ Nome é obrigatório")
+                elif not email.strip():
+                    st.error("⚠️ E-mail é obrigatório")
+                else:
+                    if st.session_state.po_editando:
+                        sucesso, msg = atualizar_product_owner(
+                            st.session_state.po_editando['id'],
+                            nome, email, telefone
+                        )
+                    else:
+                        sucesso, msg = criar_product_owner(nome, email, telefone)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.po_editando = None
+                        st.session_state.mostrar_form_po = False
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
 
 # =============================================================================
 # HELPERS
@@ -2593,7 +2991,7 @@ def render_colaborador_tab(all_workitems_colab, project_of_item, df_colaboradore
     df_sumario["Média Horas/Tarefa"] = (df_sumario["Total Horas"] / df_sumario["Qtd Tarefas"]).round(2)
     df_sumario = df_sumario.sort_values("Colaborador", ascending=True)
     st.subheader("📊 Sumário por Colaborador (State: Done)")
-    st.info(f"Total: **{len(df_tarefas)} tarefa(s)** | **{df_tarefas['Horas Apontadas'].sum():.2f}h**")
+    st.info(f"Total: **{len(df_tarefas)}** tarefa(s) | **{df_tarefas['Horas Apontadas'].sum():.2f}h**")
     st.dataframe(df_sumario, width="stretch", hide_index=True,
         column_config={"Colaborador": st.column_config.TextColumn("Colaborador", width="large"),
             "Total Horas": st.column_config.NumberColumn("Total Horas", format="%.2f h"),
@@ -2735,127 +3133,127 @@ def render_ponto_tab(year, month_name, month_num, tipo_usuario):
                     st.session_state.mostrar_confirmacao_limpar = True
                     st.session_state.mostrar_importacao = False
                     st.rerun()
-        if st.session_state.get('mostrar_confirmacao_limpar'):
-            st.warning(f"⚠️ Você está prestes a excluir **todos os registros** de {month_name}/{year}")
-            st.info(f"Total de registros: **{len(df_horasponto)}**")
-            col_sim, col_nao = st.columns(2)
-            with col_sim:
-                if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_ponto"):
-                    sucesso, msg = deletar_horasponto_by_periodo(year, month_num)
-                    if sucesso:
-                        st.success(f"✅ {msg}")
-                        st.session_state.mostrar_confirmacao_limpar = False
-                        st.rerun()
-                    else:
-                        st.error(f"❌ {msg}")
-            with col_nao:
-                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_ponto"):
+    if st.session_state.get('mostrar_confirmacao_limpar'):
+        st.warning(f"⚠️ Você está prestes a excluir **todos os registros** de {month_name}/{year}")
+        st.info(f"Total de registros: **{len(df_horasponto)}**")
+        col_sim, col_nao = st.columns(2)
+        with col_sim:
+            if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_ponto"):
+                sucesso, msg = deletar_horasponto_by_periodo(year, month_num)
+                if sucesso:
+                    st.success(f"✅ {msg}")
                     st.session_state.mostrar_confirmacao_limpar = False
                     st.rerun()
-        if st.session_state.get('mostrar_importacao'):
-            st.markdown("---")
-            st.subheader("📤 Importar Arquivo CSV de Ponto")
-            st.info("O arquivo CSV deve conter as colunas: **id_colaborador**, **colaborador_ponto**, **horas_ponto**, **Folga**, **afastamento**")
-            if not df_horasponto.empty:
-                st.warning(f"⚠️ **Atenção:** Já existem **{len(df_horasponto)} registros** para {month_name}/{year}")
-                st.info("Os dados existentes serão **substituídos** pelos dados do arquivo CSV.")
-            uploaded_file = st.file_uploader("Selecione o arquivo CSV do ponto", type=['csv'], help="O arquivo deve conter as colunas: id_colaborador, colaborador_ponto, horas_ponto, Folga, afastamento")
-            if uploaded_file is not None:
+                else:
+                    st.error(f"❌ {msg}")
+        with col_nao:
+            if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_ponto"):
+                st.session_state.mostrar_confirmacao_limpar = False
+                st.rerun()
+    if st.session_state.get('mostrar_importacao'):
+        st.markdown("---")
+        st.subheader("📤 Importar Arquivo CSV de Ponto")
+        st.info("O arquivo CSV deve conter as colunas: **id_colaborador**, **colaborador_ponto**, **horas_ponto**, **Folga**, **afastamento**")
+        if not df_horasponto.empty:
+            st.warning(f"⚠️ **Atenção:** Já existem **{len(df_horasponto)} registros** para {month_name}/{year}")
+            st.info("Os dados existentes serão **substituídos** pelos dados do arquivo CSV.")
+        uploaded_file = st.file_uploader("Selecione o arquivo CSV do ponto", type=['csv'], help="O arquivo deve conter as colunas: id_colaborador, colaborador_ponto, horas_ponto, Folga, afastamento")
+        if uploaded_file is not None:
+            try:
+                raw_bytes = uploaded_file.read()
+                uploaded_file.seek(0)
+                separador = ','
                 try:
-                    raw_bytes = uploaded_file.read()
-                    uploaded_file.seek(0)
-                    separador = ','
-                    try:
-                        texto_amostra = raw_bytes[:2048].decode('utf-8', errors='ignore')
-                        primeira_linha = texto_amostra.split('\n')[0]
-                        if primeira_linha.count(';') > primeira_linha.count(','):
-                            separador = ';'
-                    except:
-                        pass
-                    try:
-                        df_csv = pd.read_csv(io.BytesIO(raw_bytes), encoding='utf-8', sep=separador)
-                    except UnicodeDecodeError:
-                        df_csv = pd.read_csv(io.BytesIO(raw_bytes), encoding='latin1', sep=separador)
-                    df_csv.columns = [col.strip().lower().replace(' ', '_') for col in df_csv.columns]
-                    mapeamento_colunas = {
-                        'id_colaborador': ['id_colaborador', 'id', 'colaborador_id'],
-                        'colaborador_ponto': ['colaborador_ponto', 'colaborador', 'nome', 'profissional'],
-                        'horas_ponto': ['horas_ponto', 'horas', 'horas_trabalhadas'],
-                        'folga': ['folga', 'folgas', 'dias_folga'],
-                        'afastamento': ['afastamento', 'afast', 'afastamento_legal']
-                    }
-                    for coluna_padrao, variantes in mapeamento_colunas.items():
-                        for col_atual in df_csv.columns:
-                            if col_atual in variantes and coluna_padrao not in df_csv.columns:
-                                df_csv = df_csv.rename(columns={col_atual: coluna_padrao})
-                                break
-                    colunas_necessarias = ['id_colaborador', 'colaborador_ponto', 'horas_ponto']
-                    colunas_faltantes = [col for col in colunas_necessarias if col not in df_csv.columns]
-                    if colunas_faltantes:
-                        st.error(f"❌ Colunas faltantes no CSV: {', '.join(colunas_faltantes)}")
-                        st.info(f"Colunas encontradas: {list(df_csv.columns)}")
+                    texto_amostra = raw_bytes[:2048].decode('utf-8', errors='ignore')
+                    primeira_linha = texto_amostra.split('\n')[0]
+                    if primeira_linha.count(';') > primeira_linha.count(','):
+                        separador = ';'
+                except:
+                    pass
+                try:
+                    df_csv = pd.read_csv(io.BytesIO(raw_bytes), encoding='utf-8', sep=separador)
+                except UnicodeDecodeError:
+                    df_csv = pd.read_csv(io.BytesIO(raw_bytes), encoding='latin1', sep=separador)
+                df_csv.columns = [col.strip().lower().replace(' ', '_') for col in df_csv.columns]
+                mapeamento_colunas = {
+                    'id_colaborador': ['id_colaborador', 'id', 'colaborador_id'],
+                    'colaborador_ponto': ['colaborador_ponto', 'colaborador', 'nome', 'profissional'],
+                    'horas_ponto': ['horas_ponto', 'horas', 'horas_trabalhadas'],
+                    'folga': ['folga', 'folgas', 'dias_folga'],
+                    'afastamento': ['afastamento', 'afast', 'afastamento_legal']
+                }
+                for coluna_padrao, variantes in mapeamento_colunas.items():
+                    for col_atual in df_csv.columns:
+                        if col_atual in variantes and coluna_padrao not in df_csv.columns:
+                            df_csv = df_csv.rename(columns={col_atual: coluna_padrao})
+                            break
+                colunas_necessarias = ['id_colaborador', 'colaborador_ponto', 'horas_ponto']
+                colunas_faltantes = [col for col in colunas_necessarias if col not in df_csv.columns]
+                if colunas_faltantes:
+                    st.error(f"❌ Colunas faltantes no CSV: {', '.join(colunas_faltantes)}")
+                    st.info(f"Colunas encontradas: {list(df_csv.columns)}")
+                else:
+                    if 'afastamento' not in df_csv.columns:
+                        df_csv['afastamento'] = 0.0
+                    if 'folga' not in df_csv.columns:
+                        df_csv['folga'] = 0.0
+                    df_csv['id_colaborador'] = pd.to_numeric(df_csv['id_colaborador'], errors='coerce')
+                    ids_invalidos = df_csv[df_csv['id_colaborador'].isna()]
+                    if not ids_invalidos.empty:
+                        st.error(f"❌ {len(ids_invalidos)} registros com id_colaborador inválido")
+                        st.dataframe(ids_invalidos.head(10), width="stretch")
                     else:
-                        if 'afastamento' not in df_csv.columns:
-                            df_csv['afastamento'] = 0.0
-                        if 'folga' not in df_csv.columns:
-                            df_csv['folga'] = 0.0
-                        df_csv['id_colaborador'] = pd.to_numeric(df_csv['id_colaborador'], errors='coerce')
-                        ids_invalidos = df_csv[df_csv['id_colaborador'].isna()]
-                        if not ids_invalidos.empty:
-                            st.error(f"❌ {len(ids_invalidos)} registros com id_colaborador inválido")
-                            st.dataframe(ids_invalidos.head(10), width="stretch")
-                        else:
-                            df_csv['id_colaborador'] = df_csv['id_colaborador'].astype(int)
-                            st.success(f"✅ Arquivo carregado: **{len(df_csv)} registros** encontrados")
-                            st.info(f"Colunas detectadas: **{', '.join(df_csv.columns)}**")
-                            st.dataframe(df_csv.head(10), width="stretch")
-                            col_confirmar, col_cancelar = st.columns(2)
-                            with col_confirmar:
-                                if st.button("✅ Confirmar Importação", width="stretch", type="primary", key="btn_confirmar_importacao"):
-                                    st.session_state.importacao_em_andamento = True
-                                    st.rerun()
-                            with col_cancelar:
-                                if st.button("❌ Cancelar", width="stretch", key="btn_cancelar_importacao"):
-                                    st.session_state.mostrar_importacao = False
-                                    st.session_state.importacao_em_andamento = False
-                                    st.rerun()
-                            if st.session_state.get('importacao_em_andamento'):
-                                with st.spinner("🔄 Processando importação em lote..."):
-                                    if not df_horasponto.empty:
-                                        deletar_horasponto_by_periodo(year, month_num)
-                                    registros_para_inserir = []
-                                    erros_processamento = []
-                                    for idx, row in df_csv.iterrows():
-                                        try:
-                                            row_dict = {str(k).strip().lower(): v for k, v in row.items()}
-                                            id_colab = int(row_dict.get('id_colaborador'))
-                                            nome_ponto = str(row_dict.get('colaborador_ponto', '')).strip()
-                                            horas = float(str(row_dict.get('horas_ponto', 0)).replace(',', '.')) if pd.notna(row_dict.get('horas_ponto')) else 0.0
-                                            afastamento = float(str(row_dict.get('afastamento', 0)).replace(',', '.')) if pd.notna(row_dict.get('afastamento')) else 0.0
-                                            folga = float(str(row_dict.get('folga', 0)).replace(',', '.')) if pd.notna(row_dict.get('folga')) else 0.0
-                                            registros_para_inserir.append({'ano': year, 'mes': month_num, 'id_colaborador': id_colab, 'colaborador_ponto': nome_ponto, 'horas_ponto': horas, 'afastamento': afastamento, 'folga': folga})
-                                        except Exception as e:
-                                            erros_processamento.append(f"Linha {idx+1}: {str(e)}")
-                                    inseridos, erros, err_list = inserir_horasponto_lote(registros_para_inserir)
-                                    st.session_state.importacao_em_andamento = False
-                                    st.markdown("---")
-                                    st.markdown("### 📊 Resultado da Importação")
-                                    col1, col2, col3 = st.columns(3)
-                                    col1.metric("✅ Registros Inseridos", inseridos)
-                                    col2.metric("⚠️ Erros", len(erros_processamento))
-                                    col3.metric("📋 Total Processados", len(df_csv))
-                                    if erros_processamento:
-                                        st.error(f"⚠️ **{len(erros_processamento)} erro(s)** no processamento:")
-                                        for erro in erros_processamento[:10]:
-                                            st.text(f"  • {erro}")
-                                    if inseridos > 0:
-                                        st.success(f"🎉 **Importação concluída!** {inseridos} registros gravados com sucesso.")
-                                        st.info("💡 **Importante:** Recalcule o faturamento para atualizar os valores.")
-                                    st.session_state.mostrar_importacao = False
-                                    st.rerun()
+                        df_csv['id_colaborador'] = df_csv['id_colaborador'].astype(int)
+                        st.success(f"✅ Arquivo carregado: **{len(df_csv)} registros** encontrados")
+                        st.info(f"Colunas detectadas: **{', '.join(df_csv.columns)}**")
+                        st.dataframe(df_csv.head(10), width="stretch")
+                        col_confirmar, col_cancelar = st.columns(2)
+                        with col_confirmar:
+                            if st.button("✅ Confirmar Importação", width="stretch", type="primary", key="btn_confirmar_importacao"):
+                                st.session_state.importacao_em_andamento = True
+                                st.rerun()
+                        with col_cancelar:
+                            if st.button("❌ Cancelar", width="stretch", key="btn_cancelar_importacao"):
+                                st.session_state.mostrar_importacao = False
+                                st.session_state.importacao_em_andamento = False
+                                st.rerun()
+            except Exception as e:
+                st.error(f"❌ Erro ao processar arquivo: {str(e)}")
+                st.session_state.importacao_em_andamento = False
+    if st.session_state.get('importacao_em_andamento'):
+        with st.spinner("🔄 Processando importação em lote..."):
+            if not df_horasponto.empty:
+                deletar_horasponto_by_periodo(year, month_num)
+            registros_para_inserir = []
+            erros_processamento = []
+            for idx, row in df_csv.iterrows():
+                try:
+                    row_dict = {str(k).strip().lower(): v for k, v in row.items()}
+                    id_colab = int(row_dict.get('id_colaborador'))
+                    nome_ponto = str(row_dict.get('colaborador_ponto', '')).strip()
+                    horas = float(str(row_dict.get('horas_ponto', 0)).replace(',', '.')) if pd.notna(row_dict.get('horas_ponto')) else 0.0
+                    afastamento = float(str(row_dict.get('afastamento', 0)).replace(',', '.')) if pd.notna(row_dict.get('afastamento')) else 0.0
+                    folga = float(str(row_dict.get('folga', 0)).replace(',', '.')) if pd.notna(row_dict.get('folga')) else 0.0
+                    registros_para_inserir.append({'ano': year, 'mes': month_num, 'id_colaborador': id_colab, 'colaborador_ponto': nome_ponto, 'horas_ponto': horas, 'afastamento': afastamento, 'folga': folga})
                 except Exception as e:
-                    st.error(f"❌ Erro ao processar arquivo: {str(e)}")
-                    st.session_state.importacao_em_andamento = False
+                    erros_processamento.append(f"Linha {idx+1}: {str(e)}")
+            inseridos, erros, err_list = inserir_horasponto_lote(registros_para_inserir)
+            st.session_state.importacao_em_andamento = False
+            st.markdown("---")
+            st.markdown("### 📊 Resultado da Importação")
+            col1, col2, col3 = st.columns(3)
+            col1.metric("✅ Registros Inseridos", inseridos)
+            col2.metric("⚠️ Erros", len(erros_processamento))
+            col3.metric("📋 Total Processados", len(df_csv))
+            if erros_processamento:
+                st.error(f"⚠️ **{len(erros_processamento)} erro(s)** no processamento:")
+                for erro in erros_processamento[:10]:
+                    st.text(f"  • {erro}")
+            if inseridos > 0:
+                st.success(f"🎉 **Importação concluída!** {inseridos} registros gravados com sucesso.")
+                st.info("💡 **Importante:** Recalcule o faturamento para atualizar os valores.")
+            st.session_state.mostrar_importacao = False
+            st.rerun()
     st.markdown("---")
     st.markdown("### 📋 Registros do Período")
     df_horasponto_atualizado = get_horasponto_by_periodo(year, month_num)
@@ -2888,11 +3286,13 @@ def render_estruturacao_tab():
         st.error("🚫 Acesso negado. Apenas Administradores e Gestores podem acessar esta funcionalidade.")
         st.stop()
     st.subheader("🏗️ Estruturação")
-    sub_tab_projetos, sub_tab_squads, sub_tab_coords, sub_tab_cs, sub_tab_po = st.tabs([
-        "🏢 Projetos", "👥 Squads", "🏛️ Coordenadorias", "🔗 Coordenadorias x Squads", "👤 Product Owner"
+    sub_tab_projetos, sub_tab_sistemas, sub_tab_squads, sub_tab_coords, sub_tab_cs, sub_tab_po = st.tabs([
+        "🏢 Projetos", "💻 Sistemas", "👥 Squads", "🏛️ Coordenadorias", "🔗 Coordenadorias x Squads", "👤 Product Owner"
     ])
     with sub_tab_projetos:
         render_projetos_tab()
+    with sub_tab_sistemas:
+        render_projetos_sistemas_tab()
     with sub_tab_squads:
         render_squads_tab()
     with sub_tab_coords:
@@ -2902,220 +3302,8 @@ def render_estruturacao_tab():
     with sub_tab_po:
         render_product_owner_tab()
 
-def render_projetos_tab():
-    if 'projeto_editando' not in st.session_state:
-        st.session_state.projeto_editando = None
-    if 'mostrar_form_projeto' not in st.session_state:
-        st.session_state.mostrar_form_projeto = False
-    if 'mostrar_confirmacao_exclusao_projeto' not in st.session_state:
-        st.session_state.mostrar_confirmacao_exclusao_projeto = None
-    col_btn1, col_btn2 = st.columns([3, 1])
-    with col_btn2:
-        if st.button("➕ Novo Projeto", width="stretch", type="primary", key="btn_novo_projeto"):
-            st.session_state.projeto_editando = None
-            st.session_state.mostrar_form_projeto = True
-            st.rerun()
-    df_projetos = listar_projetos()
-    if df_projetos.empty:
-        st.warning("⚠️ Nenhum projeto cadastrado. Clique em **➕ Novo Projeto** para começar.")
-    else:
-        st.markdown(f"**Total de projetos cadastrados:** {len(df_projetos)}")
-        df_exibicao = df_projetos.copy()
-        for col in ['created_at', 'criado_em', 'updated_at', 'atualizado_em']:
-            if col in df_exibicao.columns:
-                df_exibicao[col] = df_exibicao[col].apply(lambda x: x.strftime("%d/%m/%Y %H:%M") if pd.notna(x) else "")
-        if 'is_active' in df_exibicao.columns:
-            df_exibicao['status'] = df_exibicao['is_active'].apply(lambda x: "✅ Ativo" if x else "❌ Inativo")
-        colunas_exibicao = [c for c in ['id', 'name', 'status', 'created_at', 'criado_em', 'updated_at', 'atualizado_em'] if c in df_exibicao.columns]
-        st.dataframe(df_exibicao[colunas_exibicao], width="stretch", hide_index=True,
-            column_config={"id": st.column_config.NumberColumn("ID", width="small"), "name": st.column_config.TextColumn("Nome do Projeto", width="large"), "status": st.column_config.TextColumn("Status")})
-        st.markdown("---")
-        st.markdown("### Ações")
-        options = [f"{row['id']} - {row['name']} ({'Ativo' if row.get('is_active') else 'Inativo'})" for _, row in df_projetos.iterrows()]
-        projeto_selecionado = st.selectbox("Selecione um projeto para editar ou excluir:", options=options, index=0)
-        if projeto_selecionado:
-            projeto_id = int(projeto_selecionado.split(" - ")[0])
-            projeto_dados = df_projetos[df_projetos['id'] == projeto_id].iloc[0].to_dict()
-            col_edit, col_del = st.columns(2)
-            with col_edit:
-                if st.button("✏️ Editar Projeto", width="stretch", key="btn_edit_projeto"):
-                    st.session_state.projeto_editando = projeto_dados
-                    st.session_state.mostrar_form_projeto = True
-                    st.rerun()
-            with col_del:
-                if st.button("🗑️ Excluir Projeto", width="stretch", type="secondary", key="btn_del_projeto"):
-                    st.session_state.mostrar_confirmacao_exclusao_projeto = projeto_id
-                    st.rerun()
-    if st.session_state.get('mostrar_confirmacao_exclusao_projeto'):
-        col_id = st.session_state.mostrar_confirmacao_exclusao_projeto
-        col_nome = df_projetos[df_projetos['id'] == col_id]['name'].values[0]
-        st.warning(f"⚠️ Você está prestes a excluir o projeto: **{col_nome}**")
-        col_sim, col_nao = st.columns(2)
-        with col_sim:
-            if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_projeto"):
-                sucesso, msg = deletar_projeto(col_id)
-                if sucesso:
-                    st.success(f"✅ {msg}")
-                    st.session_state.mostrar_confirmacao_exclusao_projeto = None
-                    st.rerun()
-                else:
-                    st.error(f"❌ {msg}")
-        with col_nao:
-            if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_projeto"):
-                st.session_state.mostrar_confirmacao_exclusao_projeto = None
-                st.rerun()
-    if st.session_state.get('mostrar_form_projeto'):
-        st.markdown("---")
-        st.subheader("📝 " + ("Editar Projeto" if st.session_state.projeto_editando else "Novo Projeto"))
-        projeto = st.session_state.projeto_editando or {}
-        with st.form("form_projeto"):
-            name = st.text_input("Nome do Projeto *", value=projeto.get('name', ''), placeholder="Ex: ASCOM - Comunicação")
-            is_active = st.checkbox("Projeto Ativo", value=projeto.get('is_active', True))
-            st.markdown("---")
-            col_submit, col_cancel = st.columns(2)
-            with col_submit:
-                submitted = st.form_submit_button("💾 Salvar", width="stretch", type="primary", key="btn_salvar_projeto")
-            with col_cancel:
-                cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancelar_projeto")
-            if cancelled:
-                st.session_state.projeto_editando = None
-                st.session_state.mostrar_form_projeto = False
-                st.rerun()
-            if submitted:
-                if not name.strip():
-                    st.error("⚠️ Nome do projeto é obrigatório")
-                else:
-                    if st.session_state.projeto_editando:
-                        sucesso, msg = atualizar_projeto(st.session_state.projeto_editando['id'], name, is_active)
-                    else:
-                        sucesso, msg = criar_projeto(name, is_active)
-                    if sucesso:
-                        st.success(f"✅ {msg}")
-                        st.session_state.projeto_editando = None
-                        st.session_state.mostrar_form_projeto = False
-                        st.rerun()
-                    else:
-                        st.error(f"❌ {msg}")
-
-def render_product_owner_tab():
-    if 'po_editando' not in st.session_state:
-        st.session_state.po_editando = None
-    if 'mostrar_form_po' not in st.session_state:
-        st.session_state.mostrar_form_po = False
-    if 'mostrar_confirmacao_exclusao_po' not in st.session_state:
-        st.session_state.mostrar_confirmacao_exclusao_po = None
-    
-    col_btn1, col_btn2 = st.columns([3, 1])
-    with col_btn2:
-        if st.button("➕ Novo Product Owner", width="stretch", type="primary", key="btn_novo_po"):
-            st.session_state.po_editando = None
-            st.session_state.mostrar_form_po = True
-            st.rerun()
-    
-    df_po = listar_product_owners()
-    
-    if df_po.empty:
-        st.warning("⚠️ Nenhum Product Owner cadastrado. Clique em **➕ Novo Product Owner** para começar.")
-    else:
-        st.markdown(f"**Total de Product Owners cadastrados:** {len(df_po)}")
-        st.dataframe(
-            df_po[['id', 'nome', 'email', 'telefone']],
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "id": st.column_config.NumberColumn("ID", width="small"),
-                "nome": st.column_config.TextColumn("Nome", width="large"),
-                "email": st.column_config.TextColumn("E-mail", width="large"),
-                "telefone": st.column_config.TextColumn("telefone", width="small")
-            }
-        )
-        st.markdown("---")
-        st.markdown("### Ações")
-        options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_po.iterrows()]
-        if options:
-            po_selecionado = st.selectbox(
-                "Selecione um Product Owner para editar ou excluir:",
-                options=options,
-                index=0
-            )
-            if po_selecionado:
-                po_id = int(po_selecionado.split(" - ")[0])
-                po_dados = df_po[df_po['id'] == po_id].iloc[0].to_dict()
-                col_edit, col_del = st.columns(2)
-                with col_edit:
-                    if st.button("✏️ Editar Product Owner", width="stretch", key="btn_edit_po"):
-                        st.session_state.po_editando = po_dados
-                        st.session_state.mostrar_form_po = True
-                        st.rerun()
-                with col_del:
-                    if st.button("🗑️ Excluir Product Owner", width="stretch", type="secondary", key="btn_del_po"):
-                        st.session_state.mostrar_confirmacao_exclusao_po = po_id
-                        st.rerun()
-    
-    # Confirmação de exclusão
-    if st.session_state.get('mostrar_confirmacao_exclusao_po'):
-        po_id = st.session_state.mostrar_confirmacao_exclusao_po
-        po_row = df_po[df_po['id'] == po_id]
-        if not po_row.empty:
-            po_nome = po_row.iloc[0]['nome']
-            st.warning(f"⚠️ Você está prestes a excluir o Product Owner: **{po_nome}**")
-            col_sim, col_nao = st.columns(2)
-            with col_sim:
-                if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_po"):
-                    sucesso, msg = deletar_product_owner(po_id)
-                    if sucesso:
-                        st.success(f"✅ {msg}")
-                        st.session_state.mostrar_confirmacao_exclusao_po = None
-                        st.rerun()
-                    else:
-                        st.error(f"❌ {msg}")
-            with col_nao:
-                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_po"):
-                    st.session_state.mostrar_confirmacao_exclusao_po = None
-                    st.rerun()
-    
-    # Formulário
-    if st.session_state.get('mostrar_form_po'):
-        st.markdown("---")
-        st.subheader("📝 " + ("Editar Product Owner" if st.session_state.po_editando else "Novo Product Owner"))
-        po = st.session_state.po_editando or {}
-        with st.form("form_product_owner"):
-            nome = st.text_input("Nome *", value=po.get('nome', ''), placeholder="Nome completo do Product Owner")
-            email = st.text_input("E-mail *", value=po.get('email', ''), placeholder="email@spassu.com.br")
-            telefone = st.text_input("telefone", value=po.get('telefone', ''), placeholder="Ex: 1234")
-            st.markdown("---")
-            col_submit, col_cancel = st.columns(2)
-            with col_submit:
-                submitted = st.form_submit_button("💾 Salvar", width="stretch", type="primary", key="btn_salvar_po")
-            with col_cancel:
-                cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancelar_po")
-            if cancelled:
-                st.session_state.po_editando = None
-                st.session_state.mostrar_form_po = False
-                st.rerun()
-            if submitted:
-                if not nome.strip():
-                    st.error("⚠️ Nome é obrigatório")
-                elif not email.strip():
-                    st.error("⚠️ E-mail é obrigatório")
-                else:
-                    if st.session_state.po_editando:
-                        sucesso, msg = atualizar_product_owner(
-                            st.session_state.po_editando['id'],
-                            nome, email, telefone
-                        )
-                    else:
-                        sucesso, msg = criar_product_owner(nome, email, telefone)
-                    if sucesso:
-                        st.success(f"✅ {msg}")
-                        st.session_state.po_editando = None
-                        st.session_state.mostrar_form_po = False
-                        st.rerun()
-                    else:
-                        st.error(f"❌ {msg}")
-
 # =============================================================================
-# COLABORADORES
+# COLABORADORES (com 3 sub-abas)
 # =============================================================================
 def render_colaboradores_tab(df_colaboradores_filtrados=None):
     tipo_usuario = st.session_state.user_info.get('cargo', 'User')
@@ -3736,31 +3924,23 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
         st.session_state.mostrar_form_reuniao = False
     if 'mostrar_confirmacao_exclusao_reuniao' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_reuniao = None
-    
     TIPOS_REUNIAO = ["Normal", "45 Dias", "90 Dias"]
-    
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
         if st.button("➕ Nova Reunião 1:1", width="stretch", type="primary", key="btn_nova_reuniao_11"):
             st.session_state.reuniao_editando = None
             st.session_state.mostrar_form_reuniao = True
             st.rerun()
-    
     df_reunioes = listar_reunioes_11()
-    
-    # Filtro cascata conforme gestores selecionados na sidebar
     if df_colaboradores_filtrados is not None and not df_colaboradores_filtrados.empty and not df_reunioes.empty:
         colabs_permitidos_ids = set(df_colaboradores_filtrados['id'].tolist())
         df_reunioes = df_reunioes[df_reunioes['id_colab'].isin(colabs_permitidos_ids)].copy()
-    
     if df_reunioes.empty:
         st.warning("⚠️ Nenhuma reunião 1:1 encontrada. Clique em **➕ Nova Reunião 1:1** para cadastrar.")
         return
-    
     dt_reuniao_series = pd.to_datetime(df_reunioes['data_reuniao'], errors='coerce')
     df_reunioes['proximo_ciclo'] = dt_reuniao_series + pd.DateOffset(months=6)
     hoje = pd.Timestamp.now().normalize()
-    
     def calcular_status(row):
         dt_reuniao = pd.to_datetime(row.get('data_reuniao'), errors='coerce')
         dt_prox = pd.to_datetime(row.get('proximo_ciclo'), errors='coerce')
@@ -3774,24 +3954,11 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
         if cond_ciclo_vencido or cond_nao_realizada_passada:
             return "🔴 Atrasada"
         return "🟢 Em dia"
-    
     df_reunioes['status_ciclo'] = df_reunioes.apply(calcular_status, axis=1)
-    
-    # =========================================================================
-    # 🆕 INDICADORES (nova lógica)
-    # =========================================================================
     def calcular_indicadores_reunioes(df_reunioes_calc: pd.DataFrame, df_colabs_calc: pd.DataFrame) -> Dict[str, int]:
-        """
-        - 15 Dias: colaboradores com data_inicio + 15 dias > hoje E realizada=False
-        - 45 Dias: COUNT de registros com tipo='45 Dias' E realizada=False
-        - 90 Dias: COUNT de registros com tipo='90 Dias' E realizada=False
-        """
         indicadores = {'15_dias': 0, '45_dias': 0, '90_dias': 0}
-        
         if df_reunioes_calc.empty:
             return indicadores
-        
-        # 15 Dias: baseado em data_inicio + 15 dias
         if df_colabs_calc is not None and not df_colabs_calc.empty:
             hoje_calc = pd.Timestamp.now().normalize()
             df_pendentes_15 = df_reunioes_calc[df_reunioes_calc['realizada'] == False].copy()
@@ -3804,29 +3971,21 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                 df_pendentes_15 = df_pendentes_15[df_pendentes_15['data_inicio_colab'].notna()].copy()
                 df_pendentes_15['data_limite_15'] = df_pendentes_15['data_inicio_colab'] + pd.Timedelta(days=15)
                 indicadores['15_dias'] = df_pendentes_15[df_pendentes_15['data_limite_15'] > hoje_calc]['id_colab'].nunique()
-        
-        # 45 Dias: COUNT de registros com tipo='45 Dias' E realizada=False
         df_45 = df_reunioes_calc[
-            (df_reunioes_calc['tipo'] == '45 Dias') & 
+            (df_reunioes_calc['tipo'] == '45 Dias') &
             (df_reunioes_calc['realizada'] == False)
         ]
         indicadores['45_dias'] = len(df_45)
-        
-        # 90 Dias: COUNT de registros com tipo='90 Dias' E realizada=False
         df_90 = df_reunioes_calc[
-            (df_reunioes_calc['tipo'] == '90 Dias') & 
+            (df_reunioes_calc['tipo'] == '90 Dias') &
             (df_reunioes_calc['realizada'] == False)
         ]
         indicadores['90_dias'] = len(df_90)
-        
         return indicadores
-    
     df_colabs_para_indicadores = df_colaboradores_filtrados.copy() if df_colaboradores_filtrados is not None and not df_colaboradores_filtrados.empty else pd.DataFrame()
     if df_colabs_para_indicadores.empty:
         df_colabs_para_indicadores = listar_colaboradores()
-    
     indicadores_reunioes = calcular_indicadores_reunioes(df_reunioes, df_colabs_para_indicadores)
-    
     st.markdown("### ⏰ Indicadores de Reuniões")
     col_ind1, col_ind2, col_ind3 = st.columns(3)
     with col_ind1:
@@ -3848,47 +4007,38 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             help="Registros com tipo='90 Dias' e realizada=False"
         )
     st.markdown("---")
-    
-    # =========================================================================
-    # 🔍 FILTROS
-    # =========================================================================
     st.markdown("### 🔍 Filtros de Reuniões")
     col_f1, col_f2, col_f3, col_f4, col_f5, col_f6 = st.columns(6)
-    
     with col_f1:
         gestores_unicos = sorted([g for g in df_reunioes['gestor'].dropna().unique() if str(g).strip()])
         filtro_gestor = st.multiselect(
-            "Filtrar por Gestor", 
-            options=gestores_unicos, 
-            default=[], 
-            placeholder="Todos os gestores", 
+            "Filtrar por Gestor",
+            options=gestores_unicos,
+            default=[],
+            placeholder="Todos os gestores",
             key="filt_r11_gestor"
         )
-    
     with col_f2:
         status_realizada = st.selectbox(
-            "Status Realização", 
-            options=["Todas", "Apenas Realizadas", "Apenas Pendentes"], 
-            index=0, 
+            "Status Realização",
+            options=["Todas", "Apenas Realizadas", "Apenas Pendentes"],
+            index=0,
             key="filt_r11_realizada"
         )
-    
     with col_f3:
         filtro_status_ciclo = st.selectbox(
-            "Status Ciclo", 
-            options=["Todos", "Apenas Atrasadas", "Apenas Em dia"], 
-            index=0, 
+            "Status Ciclo",
+            options=["Todos", "Apenas Atrasadas", "Apenas Em dia"],
+            index=0,
             key="filt_r11_ciclo"
         )
-    
     with col_f4:
         filtro_status_senior = st.selectbox(
-            "Info Senior", 
-            options=["Todas", "Apenas Marcadas (True)", "Apenas Não Marcadas (False)"], 
-            index=0, 
+            "Info Senior",
+            options=["Todas", "Apenas Marcadas (True)", "Apenas Não Marcadas (False)"],
+            index=0,
             key="filt_r11_senior"
-        )    
-    
+        )
     with col_f5:
         filtro_tipo = st.selectbox(
             "Tipo de Reunião",
@@ -3897,7 +4047,6 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             key="filt_r11_tipo",
             help="Filtra pelo tipo da reunião"
         )
-    
     with col_f6:
         filtro_atraso = st.selectbox(
             "Atrasos > 15 dias",
@@ -3906,43 +4055,30 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             key="filt_r11_atraso",
             help="Filtra reuniões com atraso superior a 15 dias"
         )
-
-    # =========================================================================
-    # APLICAÇÃO DOS FILTROS
-    # =========================================================================
     df_grid = df_reunioes.copy()
-    
     if filtro_gestor:
         df_grid = df_grid[df_grid['gestor'].isin(filtro_gestor)]
-    
     if status_realizada == "Apenas Realizadas":
         df_grid = df_grid[df_grid['realizada'] == True]
     elif status_realizada == "Apenas Pendentes":
         df_grid = df_grid[df_grid['realizada'] == False]
-    
     if filtro_status_ciclo == "Apenas Atrasadas":
         df_grid = df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]
     elif filtro_status_ciclo == "Apenas Em dia":
         df_grid = df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]
-    
     if filtro_status_senior == "Apenas Marcadas (True)":
         df_grid = df_grid[df_grid['info_senior'] == True]
     elif filtro_status_senior == "Apenas Não Marcadas (False)":
         df_grid = df_grid[df_grid['info_senior'] == False]
-    
-    # 🆕 Filtro por Tipo
     if filtro_tipo != "Todas":
         df_grid = df_grid[df_grid['tipo'] == filtro_tipo]
-    
-    # 🆕 Filtro Atrasos > 15 dias
     if filtro_atraso == "Atrasadas > 15 dias":
         hoje_filtro = pd.Timestamp.now().normalize()
         df_grid = df_grid.copy()
         df_grid['data_reuniao_dt'] = pd.to_datetime(df_grid['data_reuniao'], errors='coerce')
         df_grid['dias_atraso'] = (hoje_filtro - df_grid['data_reuniao_dt']).dt.days
-        # Atrasadas > 15 dias: data_reuniao + 15 dias < hoje E não realizada
         df_grid = df_grid[
-            (df_grid['dias_atraso'] > 15) & 
+            (df_grid['dias_atraso'] > 15) &
             (df_grid['realizada'] == False)
         ]
         df_grid = df_grid.drop(columns=['data_reuniao_dt', 'dias_atraso'], errors='ignore')
@@ -3951,26 +4087,17 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
         df_grid = df_grid.copy()
         df_grid['data_reuniao_dt'] = pd.to_datetime(df_grid['data_reuniao'], errors='coerce')
         df_grid['dias_atraso'] = (hoje_filtro - df_grid['data_reuniao_dt']).dt.days
-        # No prazo: realizada=True OU dias_atraso <= 15
         df_grid = df_grid[
-            (df_grid['realizada'] == True) | 
+            (df_grid['realizada'] == True) |
             (df_grid['dias_atraso'] <= 15)
         ]
         df_grid = df_grid.drop(columns=['data_reuniao_dt', 'dias_atraso'], errors='ignore')
-    
-    # =========================================================================
-    # MÉTRICAS DE RESUMO
-    # =========================================================================
     c_m1, c_m2, c_m3, c_m4 = st.columns(4)
     c_m1.metric("Total de Reuniões", len(df_grid))
     c_m2.metric("✅ Realizadas", len(df_grid[df_grid['realizada'] == True]))
     c_m3.metric("🔴 Atrasadas", len(df_grid[df_grid['status_ciclo'] == "🔴 Atrasada"]))
     c_m4.metric("🟢 Em dia", len(df_grid[df_grid['status_ciclo'] == "🟢 Em dia"]))
     st.markdown("---")
-    
-    # =========================================================================
-    # GRID (com coluna TIPO)
-    # =========================================================================
     st.dataframe(
         df_grid[['colaborador', 'gestor', 'squads', 'tipo', 'data_inicio', 'promocao', 'data_reuniao', 'proximo_ciclo', 'status_ciclo', 'info_senior', 'realizada', 'observacao']],
         width="stretch",
@@ -3979,7 +4106,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             "colaborador": st.column_config.TextColumn("Colaborador", width="medium"),
             "gestor": st.column_config.TextColumn("Gestor", width="small"),
             "squads": st.column_config.TextColumn("Squads", width="small", help="Squads vinculados separados por vírgula"),
-            "tipo": st.column_config.TextColumn("Tipo", width="small"),  # 🆕 NOVA COLUNA
+            "tipo": st.column_config.TextColumn("Tipo", width="small"),
             "data_inicio": st.column_config.DateColumn("Data Início", format="DD/MM/YYYY", width="small"),
             "promocao": st.column_config.DateColumn("Promoção", format="DD/MM/YYYY", width="small"),
             "data_reuniao": st.column_config.DateColumn("Data da Reunião", format="DD/MM/YYYY", width="small"),
@@ -4015,8 +4142,6 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                 if st.button("🗑️ Excluir Reunião", width="stretch", type="secondary", key="btn_del_r11"):
                     st.session_state.mostrar_confirmacao_exclusao_reuniao = r_id
                     st.rerun()
-    
-    # Confirmação de exclusão
     if st.session_state.get('mostrar_confirmacao_exclusao_reuniao'):
         r_del_id = st.session_state.mostrar_confirmacao_exclusao_reuniao
         st.warning(f"⚠️ Deseja realmente excluir o registro de reunião ID #{r_del_id}?")
@@ -4034,10 +4159,6 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_del_r11"):
                 st.session_state.mostrar_confirmacao_exclusao_reuniao = None
                 st.rerun()
-    
-    # =========================================================================
-    # FORMULÁRIO DE CADASTRO / EDIÇÃO (com campo TIPO)
-    # =========================================================================
     if st.session_state.get('mostrar_form_reuniao'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Reunião 1:1" if st.session_state.reuniao_editando else "Nova Reunião 1:1"))
@@ -4052,13 +4173,10 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
             colab_labels = list(colab_dict.values())
             id_atual = dados_form.get('id_colab')
             idx_selecionado = colab_ids.index(int(id_atual)) if id_atual and int(id_atual) in colab_ids else 0
-            
-            col_form1, col_form2, col_form3 = st.columns(3)  # 🆕 3 colunas
-            
+            col_form1, col_form2, col_form3 = st.columns(3)
             with col_form1:
                 label_escolhido = st.selectbox("Colaborador *", options=colab_labels, index=idx_selecionado)
                 id_colab_escolhido = colab_ids[colab_labels.index(label_escolhido)]
-                
                 data_val = dados_form.get('data_reuniao')
                 if data_val and isinstance(data_val, str):
                     try:
@@ -4070,9 +4188,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                 elif not data_val:
                     data_val = datetime.now().date()
                 data_reuniao_input = st.date_input("Data da Reunião *", value=data_val, min_value=MIN_DATA, max_value=MAX_DATA, format="DD/MM/YYYY")
-            
             with col_form2:
-                # 🆕 COMBOBOX TIPO
                 tipo_atual = str(dados_form.get('tipo') or 'Normal').strip()
                 tipo_index = TIPOS_REUNIAO.index(tipo_atual) if tipo_atual in TIPOS_REUNIAO else 0
                 tipo_input = st.selectbox(
@@ -4082,10 +4198,8 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                     help="Tipo da reunião: Normal, 45 Dias ou 90 Dias"
                 )
                 info_senior_input = st.checkbox("Info Senior (Senior)", value=bool(dados_form.get('info_senior', False)))
-            
             with col_form3:
                 realizada_input = st.checkbox("Realizada", value=bool(dados_form.get('realizada', False)))
-            
             obs_input = st.text_area("Observação", value=str(dados_form.get('observacao') or ''), max_chars=520, placeholder="Notas e alinhamentos da reunião 1:1...")
             st.markdown("---")
             col_save, col_canc = st.columns(2)
@@ -4108,7 +4222,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                             st.session_state.reuniao_editando['id'],
                             id_colab_escolhido,
                             data_reuniao_input,
-                            tipo_input,  # 🆕
+                            tipo_input,
                             info_senior_input,
                             realizada_input,
                             obs_input
@@ -4117,7 +4231,7 @@ def _render_reunioes_11(df_colaboradores_filtrados=None):
                         sucesso, msg = criar_reuniao_11(
                             id_colab_escolhido,
                             data_reuniao_input,
-                            tipo_input,  # 🆕
+                            tipo_input,
                             info_senior_input,
                             realizada_input,
                             obs_input
