@@ -2297,16 +2297,13 @@ def render_projetos_sistemas_tab():
         st.session_state.mostrar_form_sistema = False
     if 'mostrar_confirmacao_exclusao_sistema' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_sistema = None
-    
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
         if st.button("➕ Novo Sistema", width="stretch", type="primary", key="btn_novo_sistema"):
             st.session_state.sistema_editando = None
             st.session_state.mostrar_form_sistema = True
             st.rerun()
-    
     df_sistemas = listar_projetos_sistemas()
-    
     if df_sistemas.empty:
         st.warning("⚠️ Nenhum sistema cadastrado. Clique em **➕ Novo Sistema** para começar.")
     else:
@@ -2341,7 +2338,6 @@ def render_projetos_sistemas_tab():
                     if st.button("🗑️ Excluir Sistema", width="stretch", type="secondary", key="btn_del_sistema"):
                         st.session_state.mostrar_confirmacao_exclusao_sistema = sistema_id
                         st.rerun()
-    
     if st.session_state.get('mostrar_confirmacao_exclusao_sistema'):
         sistema_id = st.session_state.mostrar_confirmacao_exclusao_sistema
         sistema_row = df_sistemas[df_sistemas['id'] == sistema_id]
@@ -2362,17 +2358,14 @@ def render_projetos_sistemas_tab():
                 if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_sistema"):
                     st.session_state.mostrar_confirmacao_exclusao_sistema = None
                     st.rerun()
-    
     if st.session_state.get('mostrar_form_sistema'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Sistema" if st.session_state.sistema_editando else "Novo Sistema"))
         sistema = st.session_state.sistema_editando or {}
-        
         projetos_options = listar_projetos_options()
         if not projetos_options:
             st.error("⚠️ Nenhum projeto ativo cadastrado. Cadastre um projeto primeiro.")
             return
-        
         with st.form("form_projeto_sistema"):
             col1, col2 = st.columns(2)
             with col1:
@@ -2514,6 +2507,11 @@ def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
+    """
+    Busca os Product Owners e sistemas atendidos por uma coordenadoria.
+    Fluxo: coordenadoria → coordenadoria_squad → squads → colab_squad → 
+           colaboradores → colab_projetos → devops_projects → projetos_sistemas → po_projetos → productowner
+    """
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return pd.DataFrame()
@@ -2526,18 +2524,19 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
                     po.nome AS contato,
                     po.email AS email_contato,
                     po.telefone AS telefone_contato,
-                    p.name AS projeto
+                    ps.nome AS sistema
                 FROM coordenadorias co
                 INNER JOIN coordenadoria_squad csq ON co.id = csq.id_coordenadoria
                 INNER JOIN squads s ON csq.id_squad = s.id
                 INNER JOIN colab_squad cs ON s.id = cs.id_squad
                 INNER JOIN colaboradores c ON cs.id_colab = c.id
                 INNER JOIN colab_projetos cp ON c.id = cp.id_colab
-                INNER JOIN devops_projects p ON cp.id_projeto = p.id
-                LEFT JOIN po_projetos pop ON p.id = pop.id_projeto
+                INNER JOIN devops_projects dp ON cp.id_projeto = dp.id
+                INNER JOIN projetos_sistemas ps ON dp.id = ps.id_projeto
+                LEFT JOIN po_projetos pop ON ps.id = pop.id_projeto
                 LEFT JOIN productowner po ON pop.id_po = po.id
                 WHERE co.id = %s
-                ORDER BY po.nome, p.name
+                ORDER BY po.nome, ps.nome
             """, (coord_id,))
             rows = cur.fetchall()
         conn.close()
@@ -2549,29 +2548,34 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
 @st.dialog("📞 Contatos da Coordenadoria", width="large")
 def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
     st.markdown(f"### 🏛️ {coord_nome}")
-    st.caption("Product Owners dos projetos atendidos por esta coordenadoria")
+    st.caption("Product Owners e sistemas atendidos por esta coordenadoria")
     st.markdown("---")
+    
     df_contatos = buscar_contatos_coordenadoria(coord_id)
+    
     if df_contatos.empty:
         st.info("📭 Nenhum contato (Product Owner) encontrado para esta coordenadoria.")
         st.markdown("---")
         if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos"):
             st.rerun()
         return
+    
     st.success(f"📊 **{len(df_contatos)}** contato(s) encontrado(s)")
     st.markdown("---")
+    
     st.dataframe(
-        df_contatos[['coordenadoria', 'contato', 'email_contato', 'telefone_contato', 'projeto']],
+        df_contatos[['coordenadoria', 'contato', 'email_contato', 'telefone_contato', 'sistema']],
         width="stretch",
         hide_index=True,
         column_config={
             "coordenadoria": st.column_config.TextColumn("Coordenadoria", width="medium"),
-            "contato": st.column_config.TextColumn("Nome do Contato (PO)", width="medium"),
+            "contato": st.column_config.TextColumn("Nome do PO", width="medium"),
             "email_contato": st.column_config.TextColumn("E-mail", width="large"),
             "telefone_contato": st.column_config.TextColumn("Telefone", width="small"),
-            "projeto": st.column_config.TextColumn("Projeto", width="large")
+            "sistema": st.column_config.TextColumn("Sistema", width="medium")
         }
     )
+    
     st.markdown("---")
     if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos_modal"):
         st.rerun()
@@ -3303,7 +3307,7 @@ def render_estruturacao_tab():
         render_product_owner_tab()
 
 # =============================================================================
-# COLABORADORES (com 3 sub-abas)
+# COLABORADORES
 # =============================================================================
 def render_colaboradores_tab(df_colaboradores_filtrados=None):
     tipo_usuario = st.session_state.user_info.get('cargo', 'User')
