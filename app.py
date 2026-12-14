@@ -2195,7 +2195,7 @@ def render_projetos_tab():
                         st.error(f"❌ {msg}")
 
 # =============================================================================
-# 🆕 PROJETOS_SISTEMAS (CRUD)
+# PROJETOS_SISTEMAS (CRUD)
 # =============================================================================
 @st.cache_data(ttl=120, show_spinner=False)
 def listar_projetos_sistemas() -> pd.DataFrame:
@@ -2413,6 +2413,227 @@ def render_projetos_sistemas_tab():
                         st.error(f"❌ {msg}")
 
 # =============================================================================
+# FUNÇÕES PO_PROJETOS (Relacionamento PO ↔ Sistemas)
+# =============================================================================
+@st.cache_data(ttl=60, show_spinner=False)
+def listar_projetos_do_po(po_id: int) -> pd.DataFrame:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return pd.DataFrame()
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT 
+                    pp.id AS po_projeto_id,
+                    pp.id_po,
+                    pp.id_projeto AS sistema_id,
+                    ps.nome AS sistema_nome,
+                    ps.is_active AS sistema_ativo,
+                    dp.id AS projeto_id,
+                    dp.name AS projeto_nome,
+                    dp.is_active AS projeto_ativo
+                FROM po_projetos pp
+                INNER JOIN projetos_sistemas ps ON pp.id_projeto = ps.id
+                INNER JOIN devops_projects dp ON ps.id_projeto = dp.id
+                WHERE pp.id_po = %s
+                ORDER BY dp.name, ps.nome
+            """, (po_id,))
+            rows = cur.fetchall()
+        conn.close()
+        return pd.DataFrame(rows)
+    except Exception as e:
+        logger.error(f"Erro ao listar projetos do PO: {e}")
+        return pd.DataFrame()
+
+@st.cache_data(ttl=120, show_spinner=False)
+def listar_sistemas_options() -> List[Dict]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return []
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT ps.id, ps.nome AS sistema_nome, dp.name AS projeto_nome
+                FROM projetos_sistemas ps
+                INNER JOIN devops_projects dp ON ps.id_projeto = dp.id
+                WHERE ps.is_active = TRUE AND dp.is_active = TRUE
+                ORDER BY dp.name, ps.nome
+            """)
+            rows = cur.fetchall()
+        conn.close()
+        return rows
+    except Exception as e:
+        logger.error(f"Erro ao listar sistemas options: {e}")
+        return []
+
+def vincular_po_projeto(po_id: int, sistema_id: int) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM po_projetos WHERE id_po = %s AND id_projeto = %s",
+                (int(po_id), int(sistema_id))
+            )
+            if cur.fetchone():
+                conn.close()
+                return False, "Este sistema já está vinculado a este Product Owner."
+            cur.execute(
+                "INSERT INTO po_projetos (id_po, id_projeto) VALUES (%s, %s)",
+                (int(po_id), int(sistema_id))
+            )
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Sistema vinculado ao PO com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao vincular: {str(e)}"
+
+def desvincular_po_projeto(po_projeto_id: int) -> Tuple[bool, str]:
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return False, "Banco de dados não configurado."
+    conn = None
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM po_projetos WHERE id = %s", (po_projeto_id,))
+            conn.commit()
+        conn.close()
+        st.cache_data.clear()
+        return True, "Vínculo removido com sucesso!"
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            conn.close()
+        return False, f"Erro ao remover vínculo: {str(e)}"
+
+@st.dialog("📁 Projetos do Product Owner", width="large")
+def mostrar_projetos_po_modal(po_id: int, po_nome: str):
+    st.markdown(f"### 👤 {po_nome}")
+    st.caption("Sistemas e projetos vinculados a este Product Owner")
+    st.markdown("---")
+
+    if 'mostrar_form_vincular_po' not in st.session_state:
+        st.session_state.mostrar_form_vincular_po = False
+    if 'mostrar_confirmacao_desvincular_po' not in st.session_state:
+        st.session_state.mostrar_confirmacao_desvincular_po = None
+
+    col_btn1, col_btn2 = st.columns([3, 1])
+    with col_btn2:
+        if st.button("➕ Vincular Sistema", width="stretch", type="primary", key="btn_vincular_sistema_po"):
+            st.session_state.mostrar_form_vincular_po = True
+            st.rerun()
+
+    if st.session_state.get('mostrar_form_vincular_po'):
+        st.markdown("---")
+        st.subheader("🔗 Vincular Novo Sistema")
+        sistemas_options = listar_sistemas_options()
+        if not sistemas_options:
+            st.warning("⚠️ Nenhum sistema ativo disponível para vincular.")
+        else:
+            df_vinculados = listar_projetos_do_po(po_id)
+            ids_vinculados = set(df_vinculados['sistema_id'].tolist()) if not df_vinculados.empty else set()
+            sistemas_disponiveis = [s for s in sistemas_options if s['id'] not in ids_vinculados]
+            if not sistemas_disponiveis:
+                st.info("✅ Todos os sistemas ativos já estão vinculados a este PO.")
+            else:
+                with st.form("form_vincular_po_projeto"):
+                    options_labels = [f"{s['projeto_nome']} → {s['sistema_nome']}" for s in sistemas_disponiveis]
+                    options_ids = [s['id'] for s in sistemas_disponiveis]
+                    sistema_selecionado_label = st.selectbox("Selecione o sistema:", options=options_labels, index=0)
+                    sistema_selecionado_id = options_ids[options_labels.index(sistema_selecionado_label)]
+                    st.markdown("---")
+                    col_submit, col_cancel = st.columns(2)
+                    with col_submit:
+                        submitted = st.form_submit_button("✅ Vincular", width="stretch", type="primary", key="btn_submit_vincular_po")
+                    with col_cancel:
+                        cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancel_vincular_po")
+                    if cancelled:
+                        st.session_state.mostrar_form_vincular_po = False
+                        st.rerun()
+                    if submitted:
+                        sucesso, msg = vincular_po_projeto(po_id, sistema_selecionado_id)
+                        if sucesso:
+                            st.success(f"✅ {msg}")
+                            st.session_state.mostrar_form_vincular_po = False
+                            st.rerun()
+                        else:
+                            st.error(f"❌ {msg}")
+
+    st.markdown("---")
+
+    df_projetos = listar_projetos_do_po(po_id)
+
+    if df_projetos.empty:
+        st.info("📭 Nenhum sistema vinculado a este Product Owner.")
+    else:
+        st.markdown(f"**Total de sistemas vinculados:** {len(df_projetos)}")
+        st.dataframe(
+            df_projetos[['projeto_nome', 'sistema_nome', 'sistema_ativo']],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "projeto_nome": st.column_config.TextColumn("Projeto (Azure)", width="large"),
+                "sistema_nome": st.column_config.TextColumn("Sistema", width="medium"),
+                "sistema_ativo": st.column_config.CheckboxColumn("Ativo", width="small")
+            }
+        )
+        st.markdown("---")
+        st.markdown("### Ações")
+        options_desvincular = [
+            f"{row['po_projeto_id']} - {row['projeto_nome']} → {row['sistema_nome']}"
+            for _, row in df_projetos.iterrows()
+        ]
+        if options_desvincular:
+            item_selecionado = st.selectbox(
+                "Selecione o vínculo para remover:",
+                options=options_desvincular,
+                index=0,
+                key="select_desvincular_po"
+            )
+            if item_selecionado:
+                po_projeto_id = int(item_selecionado.split(" - ")[0])
+                if st.button("🗑️ Desvincular Sistema", width="stretch", type="secondary", key="btn_desvincular_po"):
+                    st.session_state.mostrar_confirmacao_desvincular_po = po_projeto_id
+                    st.rerun()
+
+    if st.session_state.get('mostrar_confirmacao_desvincular_po'):
+        po_projeto_id = st.session_state.mostrar_confirmacao_desvincular_po
+        row = df_projetos[df_projetos['po_projeto_id'] == po_projeto_id]
+        if not row.empty:
+            r = row.iloc[0]
+            st.warning(f"⚠️ Deseja remover o vínculo: **{r['projeto_nome']} → {r['sistema_nome']}**?")
+            col_sim, col_nao = st.columns(2)
+            with col_sim:
+                if st.button("✅ Sim, Desvincular", width="stretch", type="primary", key="btn_sim_desvincular_po"):
+                    sucesso, msg = desvincular_po_projeto(po_projeto_id)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.mostrar_confirmacao_desvincular_po = None
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+            with col_nao:
+                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_desvincular_po"):
+                    st.session_state.mostrar_confirmacao_desvincular_po = None
+                    st.rerun()
+
+    st.markdown("---")
+    if st.button("✖️ Fechar", width="stretch", key="btn_fechar_projetos_po_modal"):
+        st.session_state.mostrar_form_vincular_po = False
+        st.session_state.mostrar_confirmacao_desvincular_po = None
+        st.rerun()
+
+# =============================================================================
 # PRODUCT OWNER (CRUD)
 # =============================================================================
 @st.cache_data(ttl=120, show_spinner=False)
@@ -2494,6 +2715,7 @@ def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
     try:
         conn = psycopg2.connect(db_url, connect_timeout=10)
         with conn.cursor() as cur:
+            cur.execute("DELETE FROM po_projetos WHERE id_po = %s", (po_id,))
             cur.execute("DELETE FROM productowner WHERE id = %s", (po_id,))
             conn.commit()
         conn.close()
@@ -2507,12 +2729,6 @@ def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
-    """
-    Busca POs e Fiscais dos sistemas atendidos por uma coordenadoria.
-    Fluxo: coordenadorias → coordenadoria_projeto → devops_projects → projetos_sistemas
-           → po_projetos → productowner
-           → fiscal_projetos → fiscal
-    """
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return pd.DataFrame()
@@ -2604,13 +2820,20 @@ def render_product_owner_tab():
         st.session_state.mostrar_form_po = False
     if 'mostrar_confirmacao_exclusao_po' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_po = None
+    if 'projetos_po_id' not in st.session_state:
+        st.session_state.projetos_po_id = None
+    if 'projetos_po_nome' not in st.session_state:
+        st.session_state.projetos_po_nome = None
+
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
         if st.button("➕ Novo Product Owner", width="stretch", type="primary", key="btn_novo_po"):
             st.session_state.po_editando = None
             st.session_state.mostrar_form_po = True
             st.rerun()
+
     df_po = listar_product_owners()
+
     if df_po.empty:
         st.warning("⚠️ Nenhum Product Owner cadastrado. Clique em **➕ Novo Product Owner** para começar.")
     else:
@@ -2631,14 +2854,14 @@ def render_product_owner_tab():
         options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_po.iterrows()]
         if options:
             po_selecionado = st.selectbox(
-                "Selecione um Product Owner para editar ou excluir:",
+                "Selecione um Product Owner para editar, excluir ou gerenciar projetos:",
                 options=options,
                 index=0
             )
             if po_selecionado:
                 po_id = int(po_selecionado.split(" - ")[0])
                 po_dados = df_po[df_po['id'] == po_id].iloc[0].to_dict()
-                col_edit, col_del = st.columns(2)
+                col_edit, col_del, col_projetos = st.columns(3)
                 with col_edit:
                     if st.button("✏️ Editar Product Owner", width="stretch", key="btn_edit_po"):
                         st.session_state.po_editando = po_dados
@@ -2648,12 +2871,19 @@ def render_product_owner_tab():
                     if st.button("🗑️ Excluir Product Owner", width="stretch", type="secondary", key="btn_del_po"):
                         st.session_state.mostrar_confirmacao_exclusao_po = po_id
                         st.rerun()
+                with col_projetos:
+                    if st.button("📁 Projetos", width="stretch", type="secondary", key="btn_projetos_po"):
+                        st.session_state.projetos_po_id = po_id
+                        st.session_state.projetos_po_nome = po_dados.get('nome', '')
+                        st.rerun()
+
     if st.session_state.get('mostrar_confirmacao_exclusao_po'):
         po_id = st.session_state.mostrar_confirmacao_exclusao_po
         po_row = df_po[df_po['id'] == po_id]
         if not po_row.empty:
             po_nome = po_row.iloc[0]['nome']
             st.warning(f"⚠️ Você está prestes a excluir o Product Owner: **{po_nome}**")
+            st.info("⚠️ Todos os vínculos com projetos também serão removidos.")
             col_sim, col_nao = st.columns(2)
             with col_sim:
                 if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_po"):
@@ -2668,6 +2898,7 @@ def render_product_owner_tab():
                 if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_excluir_po"):
                     st.session_state.mostrar_confirmacao_exclusao_po = None
                     st.rerun()
+
     if st.session_state.get('mostrar_form_po'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Product Owner" if st.session_state.po_editando else "Novo Product Owner"))
@@ -2707,8 +2938,16 @@ def render_product_owner_tab():
                     else:
                         st.error(f"❌ {msg}")
 
+    if st.session_state.get('projetos_po_id'):
+        mostrar_projetos_po_modal(
+            st.session_state.projetos_po_id,
+            st.session_state.projetos_po_nome
+        )
+        st.session_state.projetos_po_id = None
+        st.session_state.projetos_po_nome = None
+
 # =============================================================================
-# 🆕 FISCAL (CRUD) + FISCAL_SUPLENTE (CRUD + MODAL)
+# FISCAL (CRUD)
 # =============================================================================
 @st.cache_data(ttl=120, show_spinner=False)
 def listar_fiscais() -> pd.DataFrame:
@@ -2788,6 +3027,8 @@ def deletar_fiscal(fiscal_id: int) -> Tuple[bool, str]:
     try:
         conn = psycopg2.connect(db_url, connect_timeout=10)
         with conn.cursor() as cur:
+            cur.execute("DELETE FROM fiscal_projetos WHERE id_fiscal = %s", (fiscal_id,))
+            cur.execute("DELETE FROM fiscal_suplente WHERE id_fiscal = %s", (fiscal_id,))
             cur.execute("DELETE FROM fiscal WHERE id = %s", (fiscal_id,))
             conn.commit()
         conn.close()
@@ -2800,56 +3041,10 @@ def deletar_fiscal(fiscal_id: int) -> Tuple[bool, str]:
         return False, f"Erro ao deletar: {str(e)}"
 
 # =============================================================================
-# FISCAL_SUPLENTE (CRUD)
+# FUNÇÕES FISCAL_PROJETOS (Relacionamento Fiscal ↔ Sistemas)
 # =============================================================================
-@st.cache_data(ttl=120, show_spinner=False)
-def listar_fiscais_suplentes() -> pd.DataFrame:
-    db_url = os.getenv("NEON_DATABASE_URL")
-    if not db_url:
-        return pd.DataFrame()
-    try:
-        conn = psycopg2.connect(db_url, connect_timeout=10)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""
-                SELECT fs.id, fs.id_fiscal, fs.nome, fs.email, fs.telefone, fs.created_at,
-                       f.nome AS fiscal_principal_nome
-                FROM fiscal_suplente fs
-                LEFT JOIN fiscal f ON fs.id_fiscal = f.id
-                ORDER BY f.nome, fs.nome
-            """)
-            rows = cur.fetchall()
-        conn.close()
-        return pd.DataFrame(rows)
-    except Exception as e:
-        logger.error(f"Erro ao listar fiscais suplentes: {e}")
-        return pd.DataFrame()
-
-@st.cache_data(ttl=120, show_spinner=False)
-def listar_suplentes_por_fiscal(id_fiscal: int) -> pd.DataFrame:
-    db_url = os.getenv("NEON_DATABASE_URL")
-    if not db_url:
-        return pd.DataFrame()
-    try:
-        conn = psycopg2.connect(db_url, connect_timeout=10)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""
-                SELECT id, id_fiscal, nome, email, telefone, created_at
-                FROM fiscal_suplente
-                WHERE id_fiscal = %s
-                ORDER BY nome
-            """, (id_fiscal,))
-            rows = cur.fetchall()
-        conn.close()
-        return pd.DataFrame(rows)
-    except Exception as e:
-        logger.error(f"Erro ao listar suplentes do fiscal: {e}")
-        return pd.DataFrame()
-
-# =============================================================================
-# FISCAL_SUPLENTE (CRUD corrigido)
-# =============================================================================
-@st.cache_data(ttl=120, show_spinner=False)
-def listar_fiscais_suplentes() -> pd.DataFrame:
+@st.cache_data(ttl=60, show_spinner=False)
+def listar_projetos_do_fiscal(id_fiscal: int) -> pd.DataFrame:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return pd.DataFrame()
@@ -2858,58 +3053,30 @@ def listar_fiscais_suplentes() -> pd.DataFrame:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
                 SELECT 
-                    t.id,
-                    t.id_fiscal,
-                    t.id_suplente,
-                    t.created_at,
-                    f.nome AS fiscal_principal_nome,
-                    f.email AS fiscal_principal_email,
-                    f.telefone AS fiscal_principal_telefone,
-                    f2.nome AS suplente_nome,
-                    f2.email AS suplente_email,
-                    f2.telefone AS suplente_telefone
-                FROM fiscal_suplente t
-                INNER JOIN fiscal f ON t.id_fiscal = f.id
-                INNER JOIN fiscal f2 ON t.id_suplente = f2.id
-                ORDER BY f.nome, f2.nome
-            """)
-            rows = cur.fetchall()
-        conn.close()
-        return pd.DataFrame(rows)
-    except Exception as e:
-        logger.error(f"Erro ao listar fiscais suplentes: {e}")
-        return pd.DataFrame()
-
-@st.cache_data(ttl=120, show_spinner=False)
-def listar_suplentes_por_fiscal(id_fiscal: int) -> pd.DataFrame:
-    db_url = os.getenv("NEON_DATABASE_URL")
-    if not db_url:
-        return pd.DataFrame()
-    try:
-        conn = psycopg2.connect(db_url, connect_timeout=10)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""
-                SELECT 
-                    t.id,
-                    t.id_fiscal,
-                    t.id_suplente,
-                    t.created_at,
-                    f2.nome AS suplente_nome,
-                    f2.email AS suplente_email,
-                    f2.telefone AS suplente_telefone
-                FROM fiscal_suplente t
-                INNER JOIN fiscal f2 ON t.id_suplente = f2.id
-                WHERE t.id_fiscal = %s
-                ORDER BY f2.nome
+                    fp.id AS fiscal_projeto_id,
+                    fp.id_fiscal,
+                    fp.id_projeto AS sistema_id,
+                    f.nome AS fiscal_nome,
+                    ps.nome AS sistema_nome,
+                    ps.is_active AS sistema_ativo,
+                    dp.id AS projeto_id,
+                    dp.name AS projeto_nome,
+                    dp.is_active AS projeto_ativo
+                FROM fiscal f
+                INNER JOIN fiscal_projetos fp ON fp.id_fiscal = f.id
+                INNER JOIN projetos_sistemas ps ON fp.id_projeto = ps.id
+                INNER JOIN devops_projects dp ON ps.id_projeto = dp.id
+                WHERE f.id = %s
+                ORDER BY dp.name, ps.nome
             """, (id_fiscal,))
             rows = cur.fetchall()
         conn.close()
         return pd.DataFrame(rows)
     except Exception as e:
-        logger.error(f"Erro ao listar suplentes do fiscal: {e}")
+        logger.error(f"Erro ao listar projetos do fiscal: {e}")
         return pd.DataFrame()
 
-def criar_fiscal_suplente(id_fiscal: int, id_suplente: int) -> Tuple[bool, str]:
+def vincular_fiscal_projeto(id_fiscal: int, sistema_id: int) -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return False, "Banco de dados não configurado."
@@ -2917,31 +3084,28 @@ def criar_fiscal_suplente(id_fiscal: int, id_suplente: int) -> Tuple[bool, str]:
     try:
         conn = psycopg2.connect(db_url, connect_timeout=10)
         with conn.cursor() as cur:
-            if id_fiscal == id_suplente:
-                conn.close()
-                return False, "Um fiscal não pode ser suplente de si mesmo."
             cur.execute(
-                "SELECT id FROM fiscal_suplente WHERE id_fiscal = %s AND id_suplente = %s",
-                (id_fiscal, id_suplente)
+                "SELECT id FROM fiscal_projetos WHERE id_fiscal = %s AND id_projeto = %s",
+                (int(id_fiscal), int(sistema_id))
             )
             if cur.fetchone():
                 conn.close()
-                return False, "Este suplente já está vinculado a este fiscal."
+                return False, "Este sistema já está vinculado a este Fiscal."
             cur.execute(
-                "INSERT INTO fiscal_suplente (id_fiscal, id_suplente) VALUES (%s, %s)",
-                (id_fiscal, id_suplente)
+                "INSERT INTO fiscal_projetos (id_fiscal, id_projeto) VALUES (%s, %s)",
+                (int(id_fiscal), int(sistema_id))
             )
             conn.commit()
         conn.close()
         st.cache_data.clear()
-        return True, "Suplente adicionado com sucesso!"
+        return True, "Sistema vinculado ao Fiscal com sucesso!"
     except Exception as e:
         if conn:
             conn.rollback()
             conn.close()
-        return False, f"Erro ao adicionar suplente: {str(e)}"
+        return False, f"Erro ao vincular: {str(e)}"
 
-def deletar_fiscal_suplente(suplente_rel_id: int) -> Tuple[bool, str]:
+def desvincular_fiscal_projeto(fiscal_projeto_id: int) -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
         return False, "Banco de dados não configurado."
@@ -2949,89 +3113,132 @@ def deletar_fiscal_suplente(suplente_rel_id: int) -> Tuple[bool, str]:
     try:
         conn = psycopg2.connect(db_url, connect_timeout=10)
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM fiscal_suplente WHERE id = %s", (suplente_rel_id,))
+            cur.execute("DELETE FROM fiscal_projetos WHERE id = %s", (fiscal_projeto_id,))
             conn.commit()
         conn.close()
         st.cache_data.clear()
-        return True, "Suplente removido com sucesso!"
+        return True, "Vínculo removido com sucesso!"
     except Exception as e:
         if conn:
             conn.rollback()
             conn.close()
-        return False, f"Erro ao remover suplente: {str(e)}"
+        return False, f"Erro ao remover vínculo: {str(e)}"
 
-@st.dialog("👥 Suplentes do Fiscal", width="large")
-def mostrar_suplentes_modal(id_fiscal: int, nome_fiscal: str):
+@st.dialog("📁 Projetos do Fiscal", width="large")
+def mostrar_projetos_fiscal_modal(id_fiscal: int, nome_fiscal: str):
     st.markdown(f"### 🛡️ {nome_fiscal}")
-    st.caption("Suplentes vinculados a este fiscal principal")
+    st.caption("Sistemas e projetos vinculados a este Fiscal")
     st.markdown("---")
 
-    if 'suplente_editando' not in st.session_state:
-        st.session_state.suplente_editando = None
-    if 'mostrar_form_suplente' not in st.session_state:
-        st.session_state.mostrar_form_suplente = False
-    if 'mostrar_confirmacao_exclusao_suplente' not in st.session_state:
-        st.session_state.mostrar_confirmacao_exclusao_suplente = None
+    if 'mostrar_form_vincular_fiscal' not in st.session_state:
+        st.session_state.mostrar_form_vincular_fiscal = False
+    if 'mostrar_confirmacao_desvincular_fiscal' not in st.session_state:
+        st.session_state.mostrar_confirmacao_desvincular_fiscal = None
 
-    df_suplentes = listar_suplentes_por_fiscal(id_fiscal)
+    col_btn1, col_btn2 = st.columns([3, 1])
+    with col_btn2:
+        if st.button("➕ Vincular Sistema", width="stretch", type="primary", key="btn_vincular_sistema_fiscal"):
+            st.session_state.mostrar_form_vincular_fiscal = True
+            st.rerun()
 
-    # Lista de fiscais disponíveis para serem suplentes (excluindo o próprio fiscal)
-    todos_fiscais = listar_fiscais()
-    fiscais_disponiveis = todos_fiscais[todos_fiscais['id'] != id_fiscal].copy() if not todos_fiscais.empty else pd.DataFrame()
-
-    # Formulário para adicionar novo suplente
-    with st.form("form_adicionar_suplente"):
-        st.markdown("#### ➕ Adicionar Suplente")
-        if fiscais_disponiveis.empty:
-            st.warning("⚠️ Nenhum outro fiscal cadastrado para ser suplente.")
+    if st.session_state.get('mostrar_form_vincular_fiscal'):
+        st.markdown("---")
+        st.subheader("🔗 Vincular Novo Sistema")
+        sistemas_options = listar_sistemas_options()
+        if not sistemas_options:
+            st.warning("⚠️ Nenhum sistema ativo disponível para vincular.")
         else:
-            options_suplente = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in fiscais_disponiveis.iterrows()]
-            suplente_selecionado = st.selectbox("Selecione o suplente:", options=options_suplente, index=0)
-        submitted = st.form_submit_button("✅ Adicionar Suplente", width="stretch", type="primary")
-        if submitted and not fiscais_disponiveis.empty:
-            id_suplente = int(suplente_selecionado.split(" - ")[0])
-            sucesso, msg = criar_fiscal_suplente(id_fiscal, id_suplente)
-            if sucesso:
-                st.success(f"✅ {msg}")
-                st.rerun()
+            df_vinculados = listar_projetos_do_fiscal(id_fiscal)
+            ids_vinculados = set(df_vinculados['sistema_id'].tolist()) if not df_vinculados.empty else set()
+            sistemas_disponiveis = [s for s in sistemas_options if s['id'] not in ids_vinculados]
+            if not sistemas_disponiveis:
+                st.info("✅ Todos os sistemas ativos já estão vinculados a este Fiscal.")
             else:
-                st.error(f"❌ {msg}")
+                with st.form("form_vincular_fiscal_projeto"):
+                    options_labels = [f"{s['projeto_nome']} → {s['sistema_nome']}" for s in sistemas_disponiveis]
+                    options_ids = [s['id'] for s in sistemas_disponiveis]
+                    sistema_selecionado_label = st.selectbox("Selecione o sistema:", options=options_labels, index=0)
+                    sistema_selecionado_id = options_ids[options_labels.index(sistema_selecionado_label)]
+                    st.markdown("---")
+                    col_submit, col_cancel = st.columns(2)
+                    with col_submit:
+                        submitted = st.form_submit_button("✅ Vincular", width="stretch", type="primary", key="btn_submit_vincular_fiscal")
+                    with col_cancel:
+                        cancelled = st.form_submit_button("❌ Cancelar", width="stretch", key="btn_cancel_vincular_fiscal")
+                    if cancelled:
+                        st.session_state.mostrar_form_vincular_fiscal = False
+                        st.rerun()
+                    if submitted:
+                        sucesso, msg = vincular_fiscal_projeto(id_fiscal, sistema_selecionado_id)
+                        if sucesso:
+                            st.success(f"✅ {msg}")
+                            st.session_state.mostrar_form_vincular_fiscal = False
+                            st.rerun()
+                        else:
+                            st.error(f"❌ {msg}")
 
     st.markdown("---")
 
-    if df_suplentes.empty:
-        st.info("📭 Nenhum suplente cadastrado para este fiscal.")
+    df_projetos = listar_projetos_do_fiscal(id_fiscal)
+
+    if df_projetos.empty:
+        st.info("📭 Nenhum sistema vinculado a este Fiscal.")
     else:
-        st.markdown(f"**Total de suplentes:** {len(df_suplentes)}")
+        st.markdown(f"**Total de sistemas vinculados:** {len(df_projetos)}")
         st.dataframe(
-            df_suplentes[['suplente_nome', 'suplente_email', 'suplente_telefone']],
+            df_projetos[['projeto_nome', 'sistema_nome', 'sistema_ativo']],
             width="stretch",
             hide_index=True,
             column_config={
-                "suplente_nome": st.column_config.TextColumn("Suplente - Nome", width="medium"),
-                "suplente_email": st.column_config.TextColumn("Suplente - E-mail", width="large"),
-                "suplente_telefone": st.column_config.TextColumn("Suplente - Telefone", width="small")
+                "projeto_nome": st.column_config.TextColumn("Projeto (Azure)", width="large"),
+                "sistema_nome": st.column_config.TextColumn("Sistema", width="medium"),
+                "sistema_ativo": st.column_config.CheckboxColumn("Ativo", width="small")
             }
         )
         st.markdown("---")
         st.markdown("### Ações")
-        options_remover = [f"{row['id']} - {row['suplente_nome']} ({row['suplente_email']})" for _, row in df_suplentes.iterrows()]
-        if options_remover:
-            suplente_para_remover = st.selectbox("Selecione o suplente para remover:", options=options_remover, index=0)
-            if st.button("🗑️ Remover Suplente", width="stretch", type="secondary", key="btn_remover_suplente"):
-                suplente_rel_id = int(suplente_para_remover.split(" - ")[0])
-                sucesso, msg = deletar_fiscal_suplente(suplente_rel_id)
-                if sucesso:
-                    st.success(f"✅ {msg}")
+        options_desvincular = [
+            f"{row['fiscal_projeto_id']} - {row['projeto_nome']} → {row['sistema_nome']}"
+            for _, row in df_projetos.iterrows()
+        ]
+        if options_desvincular:
+            item_selecionado = st.selectbox(
+                "Selecione o vínculo para remover:",
+                options=options_desvincular,
+                index=0,
+                key="select_desvincular_fiscal"
+            )
+            if item_selecionado:
+                fiscal_projeto_id = int(item_selecionado.split(" - ")[0])
+                if st.button("🗑️ Desvincular Sistema", width="stretch", type="secondary", key="btn_desvincular_fiscal"):
+                    st.session_state.mostrar_confirmacao_desvincular_fiscal = fiscal_projeto_id
                     st.rerun()
-                else:
-                    st.error(f"❌ {msg}")
+
+    if st.session_state.get('mostrar_confirmacao_desvincular_fiscal'):
+        fiscal_projeto_id = st.session_state.mostrar_confirmacao_desvincular_fiscal
+        row = df_projetos[df_projetos['fiscal_projeto_id'] == fiscal_projeto_id]
+        if not row.empty:
+            r = row.iloc[0]
+            st.warning(f"⚠️ Deseja remover o vínculo: **{r['projeto_nome']} → {r['sistema_nome']}**?")
+            col_sim, col_nao = st.columns(2)
+            with col_sim:
+                if st.button("✅ Sim, Desvincular", width="stretch", type="primary", key="btn_sim_desvincular_fiscal"):
+                    sucesso, msg = desvincular_fiscal_projeto(fiscal_projeto_id)
+                    if sucesso:
+                        st.success(f"✅ {msg}")
+                        st.session_state.mostrar_confirmacao_desvincular_fiscal = None
+                        st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
+            with col_nao:
+                if st.button("❌ Não, Cancelar", width="stretch", key="btn_nao_desvincular_fiscal"):
+                    st.session_state.mostrar_confirmacao_desvincular_fiscal = None
+                    st.rerun()
 
     st.markdown("---")
-    if st.button("✖️ Fechar", width="stretch", key="btn_fechar_suplentes_modal"):
-        st.session_state.suplente_editando = None
-        st.session_state.mostrar_form_suplente = False
-        st.session_state.mostrar_confirmacao_exclusao_suplente = None
+    if st.button("✖️ Fechar", width="stretch", key="btn_fechar_projetos_fiscal_modal"):
+        st.session_state.mostrar_form_vincular_fiscal = False
+        st.session_state.mostrar_confirmacao_desvincular_fiscal = None
         st.rerun()
 
 def render_fiscal_tab():
@@ -3041,6 +3248,10 @@ def render_fiscal_tab():
         st.session_state.mostrar_form_fiscal = False
     if 'mostrar_confirmacao_exclusao_fiscal' not in st.session_state:
         st.session_state.mostrar_confirmacao_exclusao_fiscal = None
+    if 'projetos_fiscal_id' not in st.session_state:
+        st.session_state.projetos_fiscal_id = None
+    if 'projetos_fiscal_nome' not in st.session_state:
+        st.session_state.projetos_fiscal_nome = None
 
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn2:
@@ -3062,23 +3273,22 @@ def render_fiscal_tab():
             column_config={
                 "id": st.column_config.NumberColumn("ID", width="small"),
                 "nome": st.column_config.TextColumn("Nome", width="large"),
-                "email": st.column_config.TextColumn("E-mail", width="large"),
                 "telefone": st.column_config.TextColumn("Telefone", width="small")
             }
         )
         st.markdown("---")
         st.markdown("### Ações")
-        options = [f"{row['id']} - {row['nome']} ({row.get('email', '')})" for _, row in df_fiscais.iterrows()]
+        options = [f"{row['id']} - {row['nome']}" for _, row in df_fiscais.iterrows()]
         if options:
             fiscal_selecionado = st.selectbox(
-                "Selecione um Fiscal para editar, excluir ou ver suplentes:",
+                "Selecione um Fiscal para editar, excluir ou gerenciar projetos:",
                 options=options,
                 index=0
             )
             if fiscal_selecionado:
                 fiscal_id = int(fiscal_selecionado.split(" - ")[0])
                 fiscal_dados = df_fiscais[df_fiscais['id'] == fiscal_id].iloc[0].to_dict()
-                col_edit, col_del, col_supl = st.columns(3)
+                col_edit, col_del, col_projetos = st.columns(3)
                 with col_edit:
                     if st.button("✏️ Editar Fiscal", width="stretch", key="btn_edit_fiscal"):
                         st.session_state.fiscal_editando = fiscal_dados
@@ -3088,10 +3298,10 @@ def render_fiscal_tab():
                     if st.button("🗑️ Excluir Fiscal", width="stretch", type="secondary", key="btn_del_fiscal"):
                         st.session_state.mostrar_confirmacao_exclusao_fiscal = fiscal_id
                         st.rerun()
-                with col_supl:
-                    if st.button("👥 Suplentes", width="stretch", type="secondary", key="btn_suplentes_fiscal"):
-                        st.session_state.suplentes_fiscal_id = fiscal_id
-                        st.session_state.suplentes_fiscal_nome = fiscal_dados.get('nome', '')
+                with col_projetos:
+                    if st.button("📁 Projetos", width="stretch", type="secondary", key="btn_projetos_fiscal"):
+                        st.session_state.projetos_fiscal_id = fiscal_id
+                        st.session_state.projetos_fiscal_nome = fiscal_dados.get('nome', '')
                         st.rerun()
 
     if st.session_state.get('mostrar_confirmacao_exclusao_fiscal'):
@@ -3100,7 +3310,7 @@ def render_fiscal_tab():
         if not fiscal_row.empty:
             fiscal_nome = fiscal_row.iloc[0]['nome']
             st.warning(f"⚠️ Você está prestes a excluir o Fiscal: **{fiscal_nome}**")
-            st.info("⚠️ Todos os suplentes vinculados a este fiscal também serão excluídos.")
+            st.info("⚠️ Todos os vínculos com projetos e suplentes também serão removidos.")
             col_sim, col_nao = st.columns(2)
             with col_sim:
                 if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_fiscal"):
@@ -3155,14 +3365,13 @@ def render_fiscal_tab():
                     else:
                         st.error(f"❌ {msg}")
 
-    # Modal de Suplentes
-    if st.session_state.get('suplentes_fiscal_id'):
-        mostrar_suplentes_modal(
-            st.session_state.suplentes_fiscal_id,
-            st.session_state.suplentes_fiscal_nome
+    if st.session_state.get('projetos_fiscal_id'):
+        mostrar_projetos_fiscal_modal(
+            st.session_state.projetos_fiscal_id,
+            st.session_state.projetos_fiscal_nome
         )
-        st.session_state.suplentes_fiscal_id = None
-        st.session_state.suplentes_fiscal_nome = None
+        st.session_state.projetos_fiscal_id = None
+        st.session_state.projetos_fiscal_nome = None
 
 # =============================================================================
 # HELPERS
@@ -3698,40 +3907,40 @@ def render_ponto_tab(year, month_name, month_num, tipo_usuario):
             except Exception as e:
                 st.error(f"❌ Erro ao processar arquivo: {str(e)}")
                 st.session_state.importacao_em_andamento = False
-        if st.session_state.get('importacao_em_andamento'):
-            with st.spinner("🔄 Processando importação em lote..."):
-                if not df_horasponto.empty:
-                    deletar_horasponto_by_periodo(year, month_num)
-                registros_para_inserir = []
-                erros_processamento = []
-                for idx, row in df_csv.iterrows():
-                    try:
-                        row_dict = {str(k).strip().lower(): v for k, v in row.items()}
-                        id_colab = int(row_dict.get('id_colaborador'))
-                        nome_ponto = str(row_dict.get('colaborador_ponto', '')).strip()
-                        horas = float(str(row_dict.get('horas_ponto', 0)).replace(',', '.')) if pd.notna(row_dict.get('horas_ponto')) else 0.0
-                        afastamento = float(str(row_dict.get('afastamento', 0)).replace(',', '.')) if pd.notna(row_dict.get('afastamento')) else 0.0
-                        folga = float(str(row_dict.get('folga', 0)).replace(',', '.')) if pd.notna(row_dict.get('folga')) else 0.0
-                        registros_para_inserir.append({'ano': year, 'mes': month_num, 'id_colaborador': id_colab, 'colaborador_ponto': nome_ponto, 'horas_ponto': horas, 'afastamento': afastamento, 'folga': folga})
-                    except Exception as e:
-                        erros_processamento.append(f"Linha {idx+1}: {str(e)}")
-                inseridos, erros, err_list = inserir_horasponto_lote(registros_para_inserir)
-                st.session_state.importacao_em_andamento = False
-                st.markdown("---")
-                st.markdown("### 📊 Resultado da Importação")
-                col1, col2, col3 = st.columns(3)
-                col1.metric("✅ Registros Inseridos", inseridos)
-                col2.metric("⚠️ Erros", len(erros_processamento))
-                col3.metric("📋 Total Processados", len(df_csv))
-                if erros_processamento:
-                    st.error(f"⚠️ **{len(erros_processamento)} erro(s)** no processamento:")
-                    for erro in erros_processamento[:10]:
-                        st.text(f"  • {erro}")
-                if inseridos > 0:
-                    st.success(f"🎉 **Importação concluída!** {inseridos} registros gravados com sucesso.")
-                    st.info("💡 **Importante:** Recalcule o faturamento para atualizar os valores.")
-                st.session_state.mostrar_importacao = False
-                st.rerun()
+    if st.session_state.get('importacao_em_andamento'):
+        with st.spinner("🔄 Processando importação em lote..."):
+            if not df_horasponto.empty:
+                deletar_horasponto_by_periodo(year, month_num)
+            registros_para_inserir = []
+            erros_processamento = []
+            for idx, row in df_csv.iterrows():
+                try:
+                    row_dict = {str(k).strip().lower(): v for k, v in row.items()}
+                    id_colab = int(row_dict.get('id_colaborador'))
+                    nome_ponto = str(row_dict.get('colaborador_ponto', '')).strip()
+                    horas = float(str(row_dict.get('horas_ponto', 0)).replace(',', '.')) if pd.notna(row_dict.get('horas_ponto')) else 0.0
+                    afastamento = float(str(row_dict.get('afastamento', 0)).replace(',', '.')) if pd.notna(row_dict.get('afastamento')) else 0.0
+                    folga = float(str(row_dict.get('folga', 0)).replace(',', '.')) if pd.notna(row_dict.get('folga')) else 0.0
+                    registros_para_inserir.append({'ano': year, 'mes': month_num, 'id_colaborador': id_colab, 'colaborador_ponto': nome_ponto, 'horas_ponto': horas, 'afastamento': afastamento, 'folga': folga})
+                except Exception as e:
+                    erros_processamento.append(f"Linha {idx+1}: {str(e)}")
+            inseridos, erros, err_list = inserir_horasponto_lote(registros_para_inserir)
+            st.session_state.importacao_em_andamento = False
+            st.markdown("---")
+            st.markdown("### 📊 Resultado da Importação")
+            col1, col2, col3 = st.columns(3)
+            col1.metric("✅ Registros Inseridos", inseridos)
+            col2.metric("⚠️ Erros", len(erros_processamento))
+            col3.metric("📋 Total Processados", len(df_csv))
+            if erros_processamento:
+                st.error(f"⚠️ **{len(erros_processamento)} erro(s)** no processamento:")
+                for erro in erros_processamento[:10]:
+                    st.text(f"  • {erro}")
+            if inseridos > 0:
+                st.success(f"🎉 **Importação concluída!** {inseridos} registros gravados com sucesso.")
+                st.info("💡 **Importante:** Recalcule o faturamento para atualizar os valores.")
+            st.session_state.mostrar_importacao = False
+            st.rerun()
     st.markdown("---")
     st.markdown("### 📋 Registros do Período")
     df_horasponto_atualizado = get_horasponto_by_periodo(year, month_num)
@@ -5368,6 +5577,7 @@ def render_login_screen():
         st.markdown('</div>', unsafe_allow_html=True)
     st.markdown(f'<div style="position:fixed;bottom:30px;right:40px;display:flex;align-items:center;gap:20px;z-index:100;"><img src="{SPASSU_LOGO_URL}" style="height:40px;"><div style="width:1px;height:40px;background:rgba(255,255,255,0.5);"></div><img src="{SME_LOGO_URL}" style="height:40px;"></div>', unsafe_allow_html=True)
 
+
 # =============================================================================
 # MAIN
 # =============================================================================
@@ -5655,6 +5865,7 @@ def main():
     if tipo_usuario in ['Admin', 'Gestor']:
         with tab_crud_colab:
             render_colaboradores_tab(df_colaboradores_filtrados=df_colaboradores)
+
 
 if __name__ == "__main__":
     main()
