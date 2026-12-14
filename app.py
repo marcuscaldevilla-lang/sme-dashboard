@@ -2508,8 +2508,10 @@ def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
 @st.cache_data(ttl=60, show_spinner=False)
 def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
     """
-    Busca os Product Owners, projetos e sistemas associados a uma coordenadoria.
-    Fluxo: coordenadorias → coordenadoria_projeto → projetos_sistemas → po_projetos → productowner
+    Busca POs e Fiscais dos sistemas atendidos por uma coordenadoria.
+    Fluxo: coordenadorias → coordenadoria_projeto → projetos_sistemas
+           → po_projetos → productowner
+           → fiscal_projetos → fiscal
     """
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
@@ -2521,20 +2523,31 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
                 SELECT DISTINCT
                     c.id AS coordenadoria_id,
                     c.descricao AS coordenadoria,
+                    p.id AS po_id,
                     p.nome AS po_nome,
                     p.email AS po_email,
                     p.telefone AS po_telefone,
+                    f.id AS fiscal_id,
+                    f.nome AS fiscal_nome,
+                    f.email AS fiscal_email,
+                    f.telefone AS fiscal_telefone,
+                    cp.id AS coord_projeto_id,
+                    dp.id AS projeto_id,
+                    dp.name AS projeto,
                     ps.id AS sistema_id,
-                    ps.nome AS sistema,
-                    ps.id_projeto AS projeto_id
+                    ps.nome AS sistema
                 FROM coordenadorias c
                 INNER JOIN coordenadoria_projeto cp ON c.id = cp.id_coordenadoria
-                INNER JOIN projetos_sistemas ps ON cp.id_projeto = ps.id_projeto
-                INNER JOIN po_projetos pp ON ps.id = pp.id_projeto
-                INNER JOIN productowner p ON pp.id_po = p.id
+                INNER JOIN devops_projects dp ON cp.id_projeto = dp.id
+                INNER JOIN projetos_sistemas ps ON dp.id = ps.id_projeto
+                LEFT JOIN po_projetos pp ON ps.id = pp.id_projeto
+                LEFT JOIN productowner p ON pp.id_po = p.id
+                LEFT JOIN fiscal_projetos fp ON ps.id = fp.id_projeto
+                LEFT JOIN fiscal f ON fp.id_fiscal = f.id
                 WHERE c.ativo = TRUE
+                  AND dp.is_active = TRUE
                   AND c.id = %s
-                ORDER BY c.descricao, ps.nome, p.nome
+                ORDER BY c.descricao, dp.name, ps.nome, p.nome, f.nome
             """, (coord_id,))
             rows = cur.fetchall()
         conn.close()
@@ -2546,13 +2559,13 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
 @st.dialog("📞 Contatos da Coordenadoria", width="large")
 def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
     st.markdown(f"### 🏛️ {coord_nome}")
-    st.caption("Product Owners e sistemas atendidos por esta coordenadoria")
+    st.caption("Product Owners e Fiscais dos sistemas atendidos por esta coordenadoria")
     st.markdown("---")
     
     df_contatos = buscar_contatos_coordenadoria(coord_id)
     
     if df_contatos.empty:
-        st.info("📭 Nenhum contato (Product Owner) encontrado para esta coordenadoria.")
+        st.info("📭 Nenhum contato (PO ou Fiscal) encontrado para esta coordenadoria.")
         st.markdown("---")
         if st.button("✖️ Fechar", width="stretch", key="btn_fechar_contatos"):
             st.rerun()
@@ -2560,27 +2573,31 @@ def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
     
     # Métricas de resumo
     total_pos = df_contatos['po_nome'].dropna().nunique()
+    total_fiscais = df_contatos['fiscal_nome'].dropna().nunique()
     total_sistemas = df_contatos['sistema'].nunique()
     
-    col_info1, col_info2 = st.columns(2)
+    col_info1, col_info2, col_info3 = st.columns(3)
     with col_info1:
         st.metric("👤 POs", total_pos)
     with col_info2:
+        st.metric("🛡️ Fiscais", total_fiscais)
+    with col_info3:
         st.metric("💻 Sistemas", total_sistemas)
     
     st.markdown("---")
     
-    # Grid com as colunas relevantes
+    # Grid com PO + Fiscal
     st.dataframe(
-        df_contatos[['coordenadoria', 'po_nome', 'po_email', 'po_telefone', 'sistema']],
+        df_contatos[['coordenadoria', 'sistema', 'po_nome', 'po_telefone', 'fiscal_nome', 'fiscal_telefone']],
         width="stretch",
         hide_index=True,
         column_config={
-            "coordenadoria": st.column_config.TextColumn("Coordenadoria", width="medium"),
-            "po_nome": st.column_config.TextColumn("Product Owner", width="medium"),
-            "po_email": st.column_config.TextColumn("E-mail", width="large"),
-            "po_telefone": st.column_config.TextColumn("Telefone", width="small"),
-            "sistema": st.column_config.TextColumn("Sistema", width="medium")
+            "coordenadoria": st.column_config.TextColumn("Coordenadoria", width="small"),
+            "sistema": st.column_config.TextColumn("Sistema", width="medium"),
+            "po_nome": st.column_config.TextColumn("PO - Nome", width="medium"),
+            "po_telefone": st.column_config.TextColumn("PO - Telefone", width="small"),
+            "fiscal_nome": st.column_config.TextColumn("Fiscal - Nome", width="medium"),
+            "fiscal_telefone": st.column_config.TextColumn("Fiscal - Telefone", width="small")
         }
     )
     
