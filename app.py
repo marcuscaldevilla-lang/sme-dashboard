@@ -2508,9 +2508,8 @@ def deletar_product_owner(po_id: int) -> Tuple[bool, str]:
 @st.cache_data(ttl=60, show_spinner=False)
 def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
     """
-    Busca os Product Owners e sistemas atendidos por uma coordenadoria.
-    Fluxo: coordenadoria → coordenadoria_squad → squads → colab_squad → 
-           colaboradores → colab_projetos → devops_projects → projetos_sistemas → po_projetos → productowner
+    Busca os Product Owners, projetos e sistemas associados a uma coordenadoria.
+    Fluxo: coordenadorias → coordenadoria_projeto → projetos_sistemas → po_projetos → productowner
     """
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
@@ -2520,23 +2519,22 @@ def buscar_contatos_coordenadoria(coord_id: int) -> pd.DataFrame:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
                 SELECT DISTINCT
-                    co.descricao AS coordenadoria,
-                    po.nome AS contato,
-                    po.email AS email_contato,
-                    po.telefone AS telefone_contato,
-                    ps.nome AS sistema
-                FROM coordenadorias co
-                INNER JOIN coordenadoria_squad csq ON co.id = csq.id_coordenadoria
-                INNER JOIN squads s ON csq.id_squad = s.id
-                INNER JOIN colab_squad cs ON s.id = cs.id_squad
-                INNER JOIN colaboradores c ON cs.id_colab = c.id
-                INNER JOIN colab_projetos cp ON c.id = cp.id_colab
-                INNER JOIN devops_projects dp ON cp.id_projeto = dp.id
-                INNER JOIN projetos_sistemas ps ON dp.id = ps.id_projeto
-                LEFT JOIN po_projetos pop ON ps.id = pop.id_projeto
-                LEFT JOIN productowner po ON pop.id_po = po.id
-                WHERE co.id = %s
-                ORDER BY po.nome, ps.nome
+                    c.id AS coordenadoria_id,
+                    c.descricao AS coordenadoria,
+                    p.nome AS po_nome,
+                    p.email AS po_email,
+                    p.telefone AS po_telefone,
+                    ps.id AS sistema_id,
+                    ps.nome AS sistema,
+                    ps.id_projeto AS projeto_id
+                FROM coordenadorias c
+                INNER JOIN coordenadoria_projeto cp ON c.id = cp.id_coordenadoria
+                INNER JOIN projetos_sistemas ps ON cp.id_projeto = ps.id_projeto
+                INNER JOIN po_projetos pp ON ps.id = pp.id_projeto
+                INNER JOIN productowner p ON pp.id_po = p.id
+                WHERE c.ativo = TRUE
+                  AND c.id = %s
+                ORDER BY c.descricao, ps.nome, p.nome
             """, (coord_id,))
             rows = cur.fetchall()
         conn.close()
@@ -2560,18 +2558,28 @@ def mostrar_contatos_coordenadoria(coord_id: int, coord_nome: str):
             st.rerun()
         return
     
-    st.success(f"📊 **{len(df_contatos)}** contato(s) encontrado(s)")
+    # Métricas de resumo
+    total_pos = df_contatos['po_nome'].dropna().nunique()
+    total_sistemas = df_contatos['sistema'].nunique()
+    
+    col_info1, col_info2 = st.columns(2)
+    with col_info1:
+        st.metric("👤 POs", total_pos)
+    with col_info2:
+        st.metric("💻 Sistemas", total_sistemas)
+    
     st.markdown("---")
     
+    # Grid com as colunas relevantes
     st.dataframe(
-        df_contatos[['coordenadoria', 'contato', 'email_contato', 'telefone_contato', 'sistema']],
+        df_contatos[['coordenadoria', 'po_nome', 'po_email', 'po_telefone', 'sistema']],
         width="stretch",
         hide_index=True,
         column_config={
             "coordenadoria": st.column_config.TextColumn("Coordenadoria", width="medium"),
-            "contato": st.column_config.TextColumn("Nome do PO", width="medium"),
-            "email_contato": st.column_config.TextColumn("E-mail", width="large"),
-            "telefone_contato": st.column_config.TextColumn("Telefone", width="small"),
+            "po_nome": st.column_config.TextColumn("Product Owner", width="medium"),
+            "po_email": st.column_config.TextColumn("E-mail", width="large"),
+            "po_telefone": st.column_config.TextColumn("Telefone", width="small"),
             "sistema": st.column_config.TextColumn("Sistema", width="medium")
         }
     )
