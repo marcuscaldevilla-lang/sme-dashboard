@@ -3007,6 +3007,60 @@ def listar_fiscais() -> pd.DataFrame:
         logger.error(f"Erro ao listar fiscais: {e}")
         return pd.DataFrame()
 
+# 🆕 NOVA FUNÇÃO: Busca sistemas vinculados a cada Fiscal
+@st.cache_data(ttl=120, show_spinner=False)
+def buscar_sistemas_do_fiscal(fiscal_id: int) -> str:
+    """
+    Retorna uma string com todos os sistemas vinculados a um Fiscal, separados por ' / '.
+    Ex: "SIGPAE / ASCOM / SGP"
+    """
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return "—"
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT STRING_AGG(ps.nome, ' / ' ORDER BY ps.nome) AS sistemas
+                FROM fiscal f
+                INNER JOIN fiscal_projetos fp ON fp.id_fiscal = f.id
+                INNER JOIN projetos_sistemas ps ON fp.id_projeto = ps.id
+                WHERE f.id = %s
+            """, (fiscal_id,))
+            row = cur.fetchone()
+        conn.close()
+        return row['sistemas'] if row and row['sistemas'] else "—"
+    except Exception as e:
+        logger.error(f"Erro ao buscar sistemas do fiscal {fiscal_id}: {e}")
+        return "—"
+
+# 🆕 NOVA FUNÇÃO: Busca suplente vinculado a cada Fiscal
+@st.cache_data(ttl=120, show_spinner=False)
+def buscar_suplente_do_fiscal(fiscal_id: int) -> str:
+    """
+    Retorna o nome do suplente vinculado a um fiscal principal.
+    Se não houver suplente, retorna "—".
+    """
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return "—"
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT f2.nome AS suplente_nome
+                FROM fiscal_suplente fs
+                INNER JOIN fiscal f2 ON fs.id_suplente = f2.id
+                WHERE fs.id_fiscal = %s
+                LIMIT 1
+            """, (fiscal_id,))
+            row = cur.fetchone()
+        conn.close()
+        return row['suplente_nome'] if row and row['suplente_nome'] else "—"
+    except Exception as e:
+        logger.error(f"Erro ao buscar suplente do fiscal {fiscal_id}: {e}")
+        return "—"
+
 def criar_fiscal(nome: str, email: str, telefone: str) -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
@@ -3307,20 +3361,39 @@ def render_fiscal_tab():
     if df_fiscais.empty:
         st.warning("⚠️ Nenhum Fiscal cadastrado. Clique em **➕ Novo Fiscal** para começar.")
     else:
-        st.markdown(f"**Total de Fiscais cadastrados:** {len(df_fiscais)}")
+        # 🆕 Busca sistemas e suplentes vinculados a cada fiscal
+        df_fiscais_exibicao = df_fiscais.copy()
+        df_fiscais_exibicao['sistemas'] = df_fiscais_exibicao['id'].apply(buscar_sistemas_do_fiscal)
+        df_fiscais_exibicao['suplente'] = df_fiscais_exibicao['id'].apply(buscar_suplente_do_fiscal)
+
+        st.markdown(f"**Total de Fiscais cadastrados:** {len(df_fiscais_exibicao)}")
+        
+        # 🆕 Grid redimensionado com as novas colunas "Sistemas" e "Suplente"
         st.dataframe(
-            df_fiscais[['id', 'nome', 'email', 'telefone']],
+            df_fiscais_exibicao[['id', 'nome', 'email', 'telefone', 'sistemas', 'suplente']],
             width="stretch",
             hide_index=True,
             column_config={
                 "id": st.column_config.NumberColumn("ID", width="small"),
-                "nome": st.column_config.TextColumn("Nome", width="large"),
-                "telefone": st.column_config.TextColumn("Telefone", width="small")
+                "nome": st.column_config.TextColumn("Nome", width="medium"),
+                "email": st.column_config.TextColumn("E-mail", width="medium"),
+                "telefone": st.column_config.TextColumn("Telefone", width="small"),
+                "sistemas": st.column_config.TextColumn(
+                    "Sistemas Vinculados", 
+                    width="large",
+                    help="Todos os sistemas em que este Fiscal atua, separados por ' / '"
+                ),
+                "suplente": st.column_config.TextColumn(
+                    "Suplente", 
+                    width="medium",
+                    help="Fiscal suplente vinculado a este fiscal principal"
+                )
             }
         )
+
         st.markdown("---")
         st.markdown("### Ações")
-        options = [f"{row['id']} - {row['nome']}" for _, row in df_fiscais.iterrows()]
+        options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_fiscais_exibicao.iterrows()]
         if options:
             fiscal_selecionado = st.selectbox(
                 "Selecione um Fiscal para editar, excluir ou gerenciar projetos:",
@@ -3329,7 +3402,7 @@ def render_fiscal_tab():
             )
             if fiscal_selecionado:
                 fiscal_id = int(fiscal_selecionado.split(" - ")[0])
-                fiscal_dados = df_fiscais[df_fiscais['id'] == fiscal_id].iloc[0].to_dict()
+                fiscal_dados = df_fiscais_exibicao[df_fiscais_exibicao['id'] == fiscal_id].iloc[0].to_dict()
                 col_edit, col_del, col_projetos = st.columns(3)
                 with col_edit:
                     if st.button("✏️ Editar Fiscal", width="stretch", key="btn_edit_fiscal"):
@@ -3341,11 +3414,12 @@ def render_fiscal_tab():
                         st.session_state.mostrar_confirmacao_exclusao_fiscal = fiscal_id
                         st.rerun()
                 with col_projetos:
-                    if st.button("📁 Projetos", width="stretch", type="secondary", key="btn_projetos_fiscal"):
+                    if st.button("📁 Gerenciar Projetos", width="stretch", type="secondary", key="btn_projetos_fiscal"):
                         st.session_state.projetos_fiscal_id = fiscal_id
                         st.session_state.projetos_fiscal_nome = fiscal_dados.get('nome', '')
                         st.rerun()
 
+    # Confirmação de exclusão
     if st.session_state.get('mostrar_confirmacao_exclusao_fiscal'):
         fiscal_id = st.session_state.mostrar_confirmacao_exclusao_fiscal
         fiscal_row = df_fiscais[df_fiscais['id'] == fiscal_id]
@@ -3368,6 +3442,7 @@ def render_fiscal_tab():
                     st.session_state.mostrar_confirmacao_exclusao_fiscal = None
                     st.rerun()
 
+    # Formulário
     if st.session_state.get('mostrar_form_fiscal'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Fiscal" if st.session_state.fiscal_editando else "Novo Fiscal"))
@@ -3407,6 +3482,7 @@ def render_fiscal_tab():
                     else:
                         st.error(f"❌ {msg}")
 
+    # Modal de Projetos do Fiscal
     if st.session_state.get('projetos_fiscal_id'):
         mostrar_projetos_fiscal_modal(
             st.session_state.projetos_fiscal_id,
