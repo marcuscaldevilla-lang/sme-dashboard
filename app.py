@@ -2652,6 +2652,33 @@ def listar_product_owners() -> pd.DataFrame:
         logger.error(f"Erro ao listar product owners: {e}")
         return pd.DataFrame()
 
+# 🆕 NOVA FUNÇÃO: Busca sistemas vinculados a cada PO
+@st.cache_data(ttl=120, show_spinner=False)
+def buscar_sistemas_do_po(po_id: int) -> str:
+    """
+    Retorna uma string com todos os sistemas vinculados a um PO, separados por ' / '.
+    Ex: "SIGPAE / ASCOM / SGP"
+    """
+    db_url = os.getenv("NEON_DATABASE_URL")
+    if not db_url:
+        return "—"
+    try:
+        conn = psycopg2.connect(db_url, connect_timeout=10)
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT STRING_AGG(ps.nome, ' / ' ORDER BY ps.nome) AS sistemas
+                FROM productowner po
+                INNER JOIN po_projetos pp ON po.id = pp.id_po
+                INNER JOIN projetos_sistemas ps ON pp.id_projeto = ps.id
+                WHERE po.id = %s
+            """, (po_id,))
+            row = cur.fetchone()
+        conn.close()
+        return row['sistemas'] if row and row['sistemas'] else "—"
+    except Exception as e:
+        logger.error(f"Erro ao buscar sistemas do PO {po_id}: {e}")
+        return "—"
+
 def criar_product_owner(nome: str, email: str, telefone: str) -> Tuple[bool, str]:
     db_url = os.getenv("NEON_DATABASE_URL")
     if not db_url:
@@ -2837,30 +2864,42 @@ def render_product_owner_tab():
     if df_po.empty:
         st.warning("⚠️ Nenhum Product Owner cadastrado. Clique em **➕ Novo Product Owner** para começar.")
     else:
-        st.markdown(f"**Total de Product Owners cadastrados:** {len(df_po)}")
+        # 🆕 Busca sistemas vinculados a cada PO
+        df_po_exibicao = df_po.copy()
+        df_po_exibicao['sistemas'] = df_po_exibicao['id'].apply(buscar_sistemas_do_po)
+
+        st.markdown(f"**Total de Product Owners cadastrados:** {len(df_po_exibicao)}")
+        
+        # 🆕 Grid redimensionado com a nova coluna "Sistemas"
         st.dataframe(
-            df_po[['id', 'nome', 'email', 'telefone']],
+            df_po_exibicao[['id', 'nome', 'email', 'telefone', 'sistemas']],
             width="stretch",
             hide_index=True,
             column_config={
                 "id": st.column_config.NumberColumn("ID", width="small"),
-                "nome": st.column_config.TextColumn("Nome", width="large"),
-                "email": st.column_config.TextColumn("E-mail", width="large"),
-                "telefone": st.column_config.TextColumn("Telefone", width="small")
+                "nome": st.column_config.TextColumn("Nome", width="medium"),
+                "email": st.column_config.TextColumn("E-mail", width="medium"),
+                "telefone": st.column_config.TextColumn("Telefone", width="small"),
+                "sistemas": st.column_config.TextColumn(
+                    "Sistemas Vinculados", 
+                    width="large",
+                    help="Todos os sistemas em que este PO atua, separados por ' / '"
+                )
             }
         )
+
         st.markdown("---")
         st.markdown("### Ações")
-        options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_po.iterrows()]
+        options = [f"{row['id']} - {row['nome']} ({row['email']})" for _, row in df_po_exibicao.iterrows()]
         if options:
             po_selecionado = st.selectbox(
-                "Selecione um Product Owner para editar, excluir ou gerenciar projetos:",
+                "Selecione um Product Owner para editar, excluir ou gerenciar sistemas:",
                 options=options,
                 index=0
             )
             if po_selecionado:
                 po_id = int(po_selecionado.split(" - ")[0])
-                po_dados = df_po[df_po['id'] == po_id].iloc[0].to_dict()
+                po_dados = df_po_exibicao[df_po_exibicao['id'] == po_id].iloc[0].to_dict()
                 col_edit, col_del, col_projetos = st.columns(3)
                 with col_edit:
                     if st.button("✏️ Editar Product Owner", width="stretch", key="btn_edit_po"):
@@ -2872,18 +2911,19 @@ def render_product_owner_tab():
                         st.session_state.mostrar_confirmacao_exclusao_po = po_id
                         st.rerun()
                 with col_projetos:
-                    if st.button("📁 Projetos", width="stretch", type="secondary", key="btn_projetos_po"):
+                    if st.button("📁 Gerenciar Sistemas", width="stretch", type="secondary", key="btn_projetos_po"):
                         st.session_state.projetos_po_id = po_id
                         st.session_state.projetos_po_nome = po_dados.get('nome', '')
                         st.rerun()
 
+    # Confirmação de exclusão
     if st.session_state.get('mostrar_confirmacao_exclusao_po'):
         po_id = st.session_state.mostrar_confirmacao_exclusao_po
         po_row = df_po[df_po['id'] == po_id]
         if not po_row.empty:
             po_nome = po_row.iloc[0]['nome']
             st.warning(f"⚠️ Você está prestes a excluir o Product Owner: **{po_nome}**")
-            st.info("⚠️ Todos os vínculos com projetos também serão removidos.")
+            st.info("⚠️ Todos os vínculos com sistemas também serão removidos.")
             col_sim, col_nao = st.columns(2)
             with col_sim:
                 if st.button("✅ Sim, Excluir", width="stretch", type="primary", key="btn_sim_excluir_po"):
@@ -2899,6 +2939,7 @@ def render_product_owner_tab():
                     st.session_state.mostrar_confirmacao_exclusao_po = None
                     st.rerun()
 
+    # Formulário
     if st.session_state.get('mostrar_form_po'):
         st.markdown("---")
         st.subheader("📝 " + ("Editar Product Owner" if st.session_state.po_editando else "Novo Product Owner"))
@@ -2938,6 +2979,7 @@ def render_product_owner_tab():
                     else:
                         st.error(f"❌ {msg}")
 
+    # Modal de Sistemas do PO
     if st.session_state.get('projetos_po_id'):
         mostrar_projetos_po_modal(
             st.session_state.projetos_po_id,
